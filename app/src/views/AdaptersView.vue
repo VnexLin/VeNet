@@ -29,6 +29,16 @@ const defaultRoute = computed(() => {
   return { ...r, adapter: a };
 });
 
+// Only worth showing when the default route is not a plain WLAN / Ethernet
+// card: a TUN/VPN (informational) or the phone tether (warning below).
+const routeNote = computed(() => {
+  const r = defaultRoute.value;
+  if (!r) return null;
+  const kind = r.adapter?.kind;
+  if (kind === "wlan" || kind === "ethernet" || kind === "usb_tether") return null;
+  return r;
+});
+
 function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
   return a.ipv4.filter((x) => !x.addr.startsWith("169.254.")).map((x) => `${x.addr}/${x.prefix}`).join("、") || "—";
 }
@@ -48,15 +58,13 @@ function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
 
     <template v-if="view">
       <!-- System default route -->
-      <div v-if="defaultRoute" class="route card">
+      <div v-if="routeNote" class="route card">
         <Route :size="16" :stroke-width="1.8" />
-        <span>系统默认出口：</span>
-        <strong>{{ defaultRoute.name ?? `接口 ${defaultRoute.if_index}` }}</strong>
-        <NTag v-if="defaultRoute.adapter?.kind === 'virtual'" size="small" :bordered="false">虚拟网卡（如代理 TUN）</NTag>
-        <NTag v-else-if="defaultRoute.adapter?.kind === 'usb_tether'" size="small" type="warning" :bordered="false">
-          手机 USB 共享
-        </NTag>
-        <span class="muted route-hint">VeNet 出站会绑定网卡，不受默认出口影响。</span>
+        <span>整机流量当前由</span>
+        <strong>{{ routeNote.name ?? `接口 ${routeNote.if_index}` }}</strong>
+        <NTag size="small" :bordered="false">{{ routeNote.adapter?.kind === "virtual" ? "虚拟网卡（TUN / VPN）" : "非物理网卡" }}</NTag>
+        <span>接管</span>
+        <span class="muted route-hint">VeNet 出站绑定物理网卡，不受影响。</span>
       </div>
       <NAlert
         v-if="defaultRoute?.adapter?.kind === 'usb_tether'"

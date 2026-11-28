@@ -4,6 +4,7 @@ import { h } from "vue";
 import { useDialog, useMessage } from "naive-ui";
 import { MODE_TEXT, useTakeoverStore } from "@/stores/takeover";
 import { useServiceStore } from "@/stores/service";
+import { formatProblem } from "@/utils/errors";
 import type { Preflight, TakeoverMode } from "@/api/types";
 import { errorMessage } from "@/utils/format";
 
@@ -91,7 +92,7 @@ export function useTakeoverActions() {
       }
       await takeover.setEnabled(on);
       const s = takeover.status;
-      if (on && s?.effective === "blocked") message.warning(s.problem ?? "未能接管", { duration: 8000, closable: true });
+      if (on && s?.effective === "blocked") message.warning(s.problem ? formatProblem(s.problem) : "未能接管", { duration: 8000, closable: true });
     } catch (e) {
       message.error(errorMessage(e), { duration: 8000, closable: true });
     }
@@ -105,7 +106,7 @@ export function useTakeoverActions() {
       if (mode === "system" && s.enabled && !(await confirmSystemMode())) return;
       await takeover.setMode(mode);
       const n = takeover.status;
-      if (n?.enabled && n.effective === "blocked") message.warning(n.problem ?? "未能接管", { duration: 8000, closable: true });
+      if (n?.enabled && n.effective === "blocked") message.warning(n.problem ? formatProblem(n.problem) : "未能接管", { duration: 8000, closable: true });
       else message.success(`已切换到${MODE_TEXT[mode]}`);
     } catch (e) {
       message.error(errorMessage(e), { duration: 8000, closable: true });

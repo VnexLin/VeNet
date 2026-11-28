@@ -4,7 +4,6 @@ import { NAlert, NButton, NRadioButton, NRadioGroup, NTag } from "naive-ui";
 import PageHeader from "@/components/PageHeader.vue";
 import StatusDot from "@/components/StatusDot.vue";
 import TakeoverSettings from "@/components/settings/TakeoverSettings.vue";
-import AdapterSettings from "@/components/settings/AdapterSettings.vue";
 import ClashSettings from "@/components/settings/ClashSettings.vue";
 import { useServiceStore } from "@/stores/service";
 import { usePrefsStore } from "@/stores/prefs";
@@ -106,7 +105,6 @@ const canStop = computed(() => service.state === "running");
       </div>
     </section>
 
-    <AdapterSettings />
     <ClashSettings />
 
     <section class="card section">

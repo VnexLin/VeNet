@@ -63,7 +63,9 @@ const effectiveTag = computed(() => {
       </div>
     </div>
 
-    <NAlert v-if="s?.problem" type="warning" :bordered="false" class="alert">{{ s.problem }}</NAlert>
+    <NAlert v-if="s?.problem" type="warning" :bordered="false" class="alert">
+      <span class="code mono selectable">{{ s.problem.code }}</span>{{ s.problem.message }}
+    </NAlert>
 
     <div class="row">
       <span class="label">接管模式</span>
@@ -119,6 +121,13 @@ const effectiveTag = computed(() => {
   gap: 10px;
   padding-top: 2px;
   white-space: nowrap;
+}
+.code {
+  margin-right: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--border);
 }
 .alert {
   margin-bottom: 14px;

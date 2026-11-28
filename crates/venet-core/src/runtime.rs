@@ -47,6 +47,8 @@ pub struct AppState {
     pub stats: watch::Receiver<StatsSnapshot>,
     /// Becomes true when the core is shutting down (WebSocket sessions end on it).
     pub shutdown: watch::Receiver<bool>,
+    /// Graceful stop requested over the API (console mode only).
+    pub stop: Arc<tokio::sync::Notify>,
 }
 
 impl AppState {
@@ -123,6 +125,7 @@ pub async fn serve(
         takeover: Takeover::new(adapters.clone(), entry),
         stats: stats_rx,
         shutdown: shutdown_rx,
+        stop: Arc::new(tokio::sync::Notify::new()),
     });
 
     // Initial exit list before the proxy accepts connections.
@@ -194,8 +197,12 @@ pub async fn serve(
     );
     let app = api::router(state.clone());
     let (fired_tx, mut fired_rx) = watch::channel(false);
+    let stop = state.stop.clone();
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
-        shutdown.await;
+        tokio::select! {
+            _ = shutdown => {}
+            _ = stop.notified() => tracing::info!("收到停止请求"),
+        }
         let _ = fired_tx.send(true);
         // Ends WebSocket sessions so graceful shutdown can finish.
         let _ = shutdown_tx.send(true);

@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, anyhow, bail};
 use serde::Serialize;
+use venet_common::errcode::{self, Coded};
 
 use crate::config::{CoreConfig, MetricChange, RegisteredAdapter};
 use crate::netif::classify::{self, AdapterKind, Verdict};
@@ -192,6 +193,7 @@ impl AdapterManager {
 
     fn save(&self, cfg: &CoreConfig) -> anyhow::Result<()> {
         cfg.save(&self.path)
+            .context(Coded::new(errcode::A_CONFIG_IO, "保存配置文件失败"))
     }
 
     /// Registrations paired with the interface each is currently bound to.
@@ -223,7 +225,7 @@ impl AdapterManager {
             .adapters
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| anyhow!("找不到注册项 {id}"))?;
+            .ok_or_else(|| Coded::new(errcode::A_REG_NOT_FOUND, format!("找不到注册项 {id}")))?;
         reg.enabled = enabled;
         let name = reg.display_name.clone();
         self.save(&cfg)?;
@@ -238,7 +240,8 @@ impl AdapterManager {
     /// Re-identifies registrations, applies pending metric changes and retries
     /// pending restores. Called periodically and before every view.
     pub fn reconcile(&self) -> anyhow::Result<Vec<AdapterInfo>> {
-        let adapters = discover::list().context("枚举网卡失败")?;
+        let adapters =
+            discover::list().context(Coded::new(errcode::A_ENUM_ADAPTERS, "枚举网卡失败"))?;
         let mut cfg = self.lock();
         let mut changed = false;
 
@@ -382,23 +385,36 @@ impl AdapterManager {
         manage_metric: bool,
         target_metric: Option<u32>,
     ) -> anyhow::Result<ActionResult> {
-        let adapters = discover::list().context("枚举网卡失败")?;
+        let adapters =
+            discover::list().context(Coded::new(errcode::A_ENUM_ADAPTERS, "枚举网卡失败"))?;
         let a = adapters
             .iter()
             .find(|a| a.guid.eq_ignore_ascii_case(guid))
-            .ok_or_else(|| anyhow!("找不到网卡 {guid}（可能已断开）"))?;
+            .ok_or_else(|| {
+                Coded::new(
+                    errcode::A_ADAPTER_NOT_FOUND,
+                    format!("找不到网卡 {guid}（可能已断开）"),
+                )
+            })?;
         let verdict = classify::classify(a);
         if let Some(reason) = verdict.block_reason {
-            bail!("不能注册 {}：{reason}", a.name);
+            bail!(Coded::new(
+                errcode::A_ADAPTER_BLOCKED,
+                format!("不能注册 {}：{reason}", a.name)
+            ));
         }
         let target_metric = target_metric.unwrap_or(DEFAULT_TARGET_METRIC);
         if !(1..=9999).contains(&target_metric) {
-            bail!("跃点数需在 1–9999 之间");
+            bail!(Coded::new(
+                errcode::A_METRIC_RANGE,
+                "跃点数需在 1–9999 之间"
+            ));
         }
         if manage_metric && !self.elevated {
-            bail!(
+            bail!(Coded::new(
+                errcode::A_NOT_ELEVATED,
                 "当前内核没有管理员权限，无法修改跃点数。请安装并使用 VeNet 服务，或取消“调高跃点数”"
-            );
+            ));
         }
 
         let mut cfg = self.lock();
@@ -408,7 +424,10 @@ impl AdapterManager {
             .position(|x| x.guid == a.guid)
             .unwrap_or_default();
         if let Some(i) = bound.iter().position(|b| *b == Some(j)) {
-            bail!("{} 已经注册过了", cfg.adapters[i].display_name);
+            bail!(Coded::new(
+                errcode::A_ALREADY_REGISTERED,
+                format!("{} 已经注册过了", cfg.adapters[i].display_name)
+            ));
         }
 
         let mut buf = [0u8; 4];
@@ -435,7 +454,10 @@ impl AdapterManager {
                 for c in &reg.metric_changes {
                     let _ = restore_change(c, &adapters);
                 }
-                bail!("调整 {} 的跃点数失败：{e}", a.name);
+                bail!(Coded::new(
+                    errcode::A_METRIC_APPLY,
+                    format!("调整 {} 的跃点数失败：{e}", a.name)
+                ));
             }
         }
         let name = reg.display_name.clone();
@@ -450,17 +472,19 @@ impl AdapterManager {
     }
 
     pub fn unregister(&self, id: &str) -> anyhow::Result<ActionResult> {
-        let adapters = discover::list().context("枚举网卡失败")?;
+        let adapters =
+            discover::list().context(Coded::new(errcode::A_ENUM_ADAPTERS, "枚举网卡失败"))?;
         let mut cfg = self.lock();
         let idx = cfg
             .adapters
             .iter()
             .position(|r| r.id == id)
-            .ok_or_else(|| anyhow!("找不到注册项 {id}"))?;
+            .ok_or_else(|| Coded::new(errcode::A_REG_NOT_FOUND, format!("找不到注册项 {id}")))?;
         if !cfg.adapters[idx].metric_changes.is_empty() && !self.elevated {
-            bail!(
+            bail!(Coded::new(
+                errcode::A_NOT_ELEVATED,
                 "当前内核没有管理员权限，无法恢复跃点数，因此不能取消注册。请通过 VeNet 服务操作"
-            );
+            ));
         }
 
         let mut details = Vec::new();
@@ -483,7 +507,10 @@ impl AdapterManager {
                     pending.push(c.clone());
                 }
                 // Keep the registration intact so nothing is lost; the user can retry.
-                Err(e) => bail!("恢复 {} 的跃点数失败：{e}", c.name),
+                Err(e) => bail!(Coded::new(
+                    errcode::A_METRIC_RESTORE,
+                    format!("恢复 {} 的跃点数失败：{e}", c.name)
+                )),
             }
         }
         let reg = cfg.adapters.remove(idx);
@@ -539,7 +566,8 @@ pub fn release_all_for_uninstall() -> anyhow::Result<Vec<String>> {
         return Ok(lines);
     }
 
-    let adapters = discover::list().context("枚举网卡失败")?;
+    let adapters =
+        discover::list().context(Coded::new(errcode::A_ENUM_ADAPTERS, "枚举网卡失败"))?;
     let mut unrestored = Vec::new();
     for c in changes {
         match restore_change(&c, &adapters) {

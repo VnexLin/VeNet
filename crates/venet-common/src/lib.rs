@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod control;
+pub mod errcode;
 pub mod paths;
 
 #[cfg(windows)]

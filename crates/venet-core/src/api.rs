@@ -21,12 +21,15 @@
 //! - `POST /clash/test`               — check the Clash (mihomo) controller
 //! - `GET /clash/script?dialer=`      — stand-alone link script (text)
 //! - `GET /takeover/preflight`        — conflicts to confirm before system mode
+//! - `POST /shutdown`                 — graceful stop (console mode only)
 //!
-//! Errors are `{"error": "..."}` with status 400 (request) or 500 (internal).
+//! Errors are `{"code": "VN-A…", "error": "..."}` with status 400 (request) or
+//! 500 (internal); codes are documented in docs/ERRORS.md.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
@@ -38,6 +41,7 @@ use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 use tower_http::cors::CorsLayer;
 use venet_common::api::{Event, Health, LogEntry};
+use venet_common::errcode::{self, Coded};
 
 use crate::adapters::{self, ActionResult, AdaptersView};
 use crate::config::ProxyConfig;
@@ -48,17 +52,50 @@ use crate::netif::discover;
 use crate::runtime::AppState;
 use crate::takeover::{ClashState, Preflight, TakeoverStatus};
 
-/// Error body for failed requests.
-struct ApiError(StatusCode, String);
+/// Error body for failed requests: `{"code": "VN-A…", "error": "…"}`
+/// (codes are listed in docs/ERRORS.md).
+struct ApiError(StatusCode, &'static str, String);
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+impl ApiError {
+    fn bad(code: &'static str, message: impl Into<String>) -> Self {
+        Self(StatusCode::BAD_REQUEST, code, message.into())
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            errcode::A_INTERNAL,
+            message.into(),
+        )
     }
 }
 
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(serde_json::json!({ "code": self.1, "error": self.2 })),
+        )
+            .into_response()
+    }
+}
+
+/// The code attached to `e` (outermost first), if any.
+fn code_of(e: &anyhow::Error) -> Option<&'static str> {
+    e.downcast_ref::<Coded>()
+        .or_else(|| e.chain().find_map(|c| c.downcast_ref::<Coded>()))
+        .map(|c| c.code)
+}
+
 fn bad_request(e: anyhow::Error) -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"))
+    ApiError::bad(
+        code_of(&e).unwrap_or(errcode::A_BAD_REQUEST),
+        format!("{e:#}"),
+    )
+}
+
+fn bad_request_as(code: &'static str) -> impl Fn(anyhow::Error) -> ApiError {
+    move |e| ApiError::bad(code_of(&e).unwrap_or(code), format!("{e:#}"))
 }
 
 /// Runs blocking Win32 work off the async runtime.
@@ -67,7 +104,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(bad_request)
 }
 
@@ -146,7 +183,9 @@ async fn port_put(
     Json(body): Json<PortBody>,
 ) -> Result<Json<TakeoverStatus>, ApiError> {
     let proxy = ProxyConfig { port: body.port };
-    proxy.listen_addr().map_err(bad_request)?;
+    proxy
+        .listen_addr()
+        .map_err(bad_request_as(errcode::A_PORT))?;
     let m = state.adapters.clone();
     blocking(move || m.update_config(|c| c.proxy = proxy)).await?;
     Ok(Json(state.takeover.apply().await))
@@ -181,15 +220,13 @@ async fn clash_put(
 ) -> Result<Json<TakeoverStatus>, ApiError> {
     let controller = body.controller.trim().to_string();
     if !controller.is_empty() {
-        crate::mihomo::resolve_endpoint(&controller, &[]).map_err(bad_request)?;
+        crate::mihomo::resolve_endpoint(&controller, &[])
+            .map_err(bad_request_as(errcode::A_CONTROLLER))?;
     }
     let group = body.group.trim().to_string();
     let target = body.target.trim().to_string();
     if group.is_empty() || target.is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "策略组名称不能为空".into(),
-        ));
+        return Err(ApiError::bad(errcode::A_GROUP_EMPTY, "策略组名称不能为空"));
     }
     let m = state.adapters.clone();
     blocking(move || {
@@ -208,6 +245,19 @@ async fn clash_put(
 
 async fn clash_test(State(state): State<Arc<AppState>>) -> Json<ClashState> {
     Json(state.takeover.test_clash().await)
+}
+
+/// Graceful stop of a console-mode core (used by scripts/dev.ps1). The
+/// service is stopped through the SCM instead.
+async fn shutdown(State(state): State<Arc<AppState>>) -> Result<StatusCode, ApiError> {
+    if state.mode != crate::runtime::Mode::Console {
+        return Err(ApiError::bad(
+            errcode::A_CONSOLE_ONLY,
+            "服务模式请通过服务管理器停止",
+        ));
+    }
+    state.stop.notify_one();
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn takeover_preflight(State(state): State<Arc<AppState>>) -> Json<Preflight> {
@@ -256,13 +306,23 @@ struct ProbeBody {
 
 async fn adapters_probe(Json(body): Json<ProbeBody>) -> Result<Json<ProbeResult>, ApiError> {
     let (local, if_index) = blocking(move || {
-        let list = discover::list()?;
+        let list =
+            discover::list().context(Coded::new(errcode::A_ENUM_ADAPTERS, "枚举网卡失败"))?;
         let a = list
             .iter()
             .find(|a| a.guid.eq_ignore_ascii_case(&body.guid))
-            .ok_or_else(|| anyhow::anyhow!("找不到网卡 {}", body.guid))?;
-        let local = adapters::probe_address(a)
-            .ok_or_else(|| anyhow::anyhow!("{} 没有可用的 IPv4 地址", a.name))?;
+            .ok_or_else(|| {
+                Coded::new(
+                    errcode::A_ADAPTER_NOT_FOUND,
+                    format!("找不到网卡 {}", body.guid),
+                )
+            })?;
+        let local = adapters::probe_address(a).ok_or_else(|| {
+            Coded::new(
+                errcode::A_NO_IPV4,
+                format!("{} 没有可用的 IPv4 地址", a.name),
+            )
+        })?;
         Ok((local, a.if_index))
     })
     .await?;
@@ -310,6 +370,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/clash/test", post(clash_test))
         .route("/api/v1/clash/script", get(clash_script_get))
         .route("/api/v1/takeover/preflight", get(takeover_preflight))
+        .route("/api/v1/shutdown", post(shutdown))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         // CORS wraps auth, so preflight requests are answered without a token.
         .layer(cors)
@@ -446,5 +507,31 @@ mod tests {
         assert!(constant_time_eq(b"abc", b"abc"));
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"ab"));
+    }
+
+    #[test]
+    fn error_codes_survive_context() {
+        use anyhow::Context as _;
+        // bail!(Coded) then outer context
+        let e =
+            (|| -> anyhow::Result<()> { anyhow::bail!(Coded::new(errcode::A_METRIC_RANGE, "x")) })(
+            )
+            .context("outer")
+            .unwrap_err();
+        assert_eq!(code_of(&e), Some(errcode::A_METRIC_RANGE));
+        // Coded as context over a plain error, then another context
+        let e = Err::<(), _>(std::io::Error::other("disk"))
+            .context(Coded::new(errcode::A_CONFIG_IO, "save"))
+            .context("outer")
+            .unwrap_err();
+        assert_eq!(code_of(&e), Some(errcode::A_CONFIG_IO));
+        assert_eq!(
+            bad_request(anyhow::anyhow!("plain")).1,
+            errcode::A_BAD_REQUEST
+        );
+        assert_eq!(
+            bad_request_as(errcode::A_PORT)(anyhow::anyhow!("plain")).1,
+            errcode::A_PORT
+        );
     }
 }

@@ -1,6 +1,8 @@
 // Mirrors of the Rust types in crates/venet-common (api.rs, svc.rs) and the
 // Tauri commands in app/src-tauri/src/lib.rs. Keep them in sync.
 
+import type { Problem } from "@/utils/errors";
+
 export type ServiceState =
   | "not_installed"
   | "stopped"
@@ -142,7 +144,8 @@ export interface TakeoverStatus {
   enabled: boolean;
   mode: TakeoverMode;
   effective: Effective;
-  problem: string | null;
+  /** Why the takeover is not in effect (code from docs/ERRORS.md). */
+  problem: Problem | null;
   port: number;
   entry: EntryStatus;
   clash: ClashState;

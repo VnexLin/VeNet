@@ -27,6 +27,7 @@
 use std::sync::Arc;
 
 use serde::Serialize;
+use venet_common::errcode;
 
 use crate::adapters::AdapterManager;
 use crate::clash_script::{self, ScriptParams, VergeState};
@@ -59,6 +60,9 @@ pub struct SysProxyState {
     /// Someone else changed the proxy while VeNet's was active; VeNet left it alone.
     pub overridden: bool,
     pub error: Option<String>,
+    /// Code for `error` (internal; the takeover problem carries it to the UI).
+    #[serde(skip)]
+    pub error_code: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -71,6 +75,23 @@ pub enum Effective {
     SystemProxy,
     /// Takeover is on but cannot take effect (see `problem`).
     Blocked,
+}
+
+/// Why the takeover is not in effect: a code from `docs/ERRORS.md` plus the
+/// message for this occurrence.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Problem {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Problem {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,8 +107,8 @@ pub struct TakeoverStatus {
     pub enabled: bool,
     pub mode: TakeoverMode,
     pub effective: Effective,
-    /// Why the takeover is not fully in effect, in plain words.
-    pub problem: Option<String>,
+    /// Why the takeover is not fully in effect.
+    pub problem: Option<Problem>,
     pub port: u16,
     pub entry: EntryStatus,
     pub clash: ClashState,
@@ -112,7 +133,7 @@ pub struct Preflight {
 #[derive(Default)]
 struct Runtime {
     effective: Option<Effective>,
-    problem: Option<String>,
+    problem: Option<Problem>,
     clash: ClashState,
     sysproxy: SysProxyState,
     verge: Option<VergeState>,
@@ -189,34 +210,40 @@ impl Takeover {
         }
     }
 
-    /// Selects `want` in the group when it differs. Errors go into `st.error`.
+    /// Selects `want` in the group when it differs. Errors go into `st.error`
+    /// and are also returned as a problem.
     async fn select(
         client: &mihomo::Client,
         cfg: &ClashConfig,
         members: &[String],
         st: &mut ClashState,
         want: &str,
-    ) {
+    ) -> Option<Problem> {
         if !st.group_exists {
-            return;
+            return None;
         }
-        if !members.iter().any(|m| m == want) {
-            st.error = Some(format!(
-                "策略组 {} 里没有 {want}，请重新应用联动脚本",
-                cfg.group
-            ));
-            return;
-        }
-        if st.current.as_deref() == Some(want) {
-            return;
-        }
-        match client.select(want).await {
-            Ok(()) => {
-                tracing::info!("Clash 策略组 {} 已切换到 {want}", cfg.group);
-                st.current = Some(want.to_string());
+        let problem = if !members.iter().any(|m| m == want) {
+            Problem::new(
+                errcode::T_TARGET_MISSING,
+                format!("策略组 {} 里没有 {want}，请重新应用联动脚本", cfg.group),
+            )
+        } else if st.current.as_deref() == Some(want) {
+            return None;
+        } else {
+            match client.select(want).await {
+                Ok(()) => {
+                    tracing::info!("Clash 策略组 {} 已切换到 {want}", cfg.group);
+                    st.current = Some(want.to_string());
+                    return None;
+                }
+                Err(e) => Problem::new(
+                    errcode::T_SELECT_FAILED,
+                    format!("切换策略组 {} 失败：{e:#}", cfg.group),
+                ),
             }
-            Err(e) => st.error = Some(format!("{e:#}")),
-        }
+        };
+        st.error = Some(problem.message.clone());
+        Some(problem)
     }
 
     /// Hands DIRECT back to every Clash we can reach (both clients' pipes).
@@ -251,7 +278,10 @@ impl Takeover {
                     Ok(true) => st.active = true,
                     // Changed by someone else (e.g. another proxy tool): leave it.
                     Ok(false) => st.overridden = true,
-                    Err(e) => st.error = Some(format!("{e:#}")),
+                    Err(e) => {
+                        st.error = Some(format!("读取系统代理设置失败：{e:#}"));
+                        st.error_code = Some(errcode::T_SYSPROXY_FAILED);
+                    }
                 },
                 Some(b) => {
                     // Port changed: rewrite with the new server, keep the original backup.
@@ -265,7 +295,10 @@ impl Takeover {
                             .map(|_| ())
                     }) {
                         Ok(()) => st.active = true,
-                        Err(e) => st.error = Some(format!("{e:#}")),
+                        Err(e) => {
+                            st.error = Some(format!("更新系统代理失败：{e:#}"));
+                            st.error_code = Some(errcode::T_SYSPROXY_FAILED);
+                        }
                     }
                 }
                 None => match sysproxy::apply(&server) {
@@ -279,10 +312,14 @@ impl Takeover {
                                 // Without a persisted backup we must not leave our proxy in place.
                                 let _ = sysproxy::restore(&b);
                                 st.error = Some(format!("保存原代理设置失败，已撤销：{e:#}"));
+                                st.error_code = Some(errcode::T_SYSPROXY_BACKUP);
                             }
                         }
                     }
-                    Err(e) => st.error = Some(format!("{e:#}")),
+                    Err(e) => {
+                        st.error = Some(format!("设置系统代理失败：{e:#}"));
+                        st.error_code = Some(errcode::T_SYSPROXY_FAILED);
+                    }
                 },
             }
             st
@@ -396,19 +433,22 @@ impl Takeover {
             effective = Effective::Off;
         } else {
             let entry = match cfg.proxy.listen_addr() {
-                Ok(addr) => self.entry.set(Some(addr)).await,
-                Err(e) => EntryStatus {
-                    error: Some(e.to_string()),
-                    ..Default::default()
-                },
+                Ok(addr) => Ok(self.entry.set(Some(addr)).await),
+                Err(e) => Err(Problem::new(
+                    errcode::T_ENTRY_ADDR,
+                    format!("代理入口端口无效：{e:#}"),
+                )),
             };
-            if !entry.running {
-                problem = Some(
-                    entry
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "代理入口未能启动".into()),
-                );
+            let entry_problem = match entry {
+                Ok(st) if st.running => None,
+                Ok(st) => Some(Problem::new(
+                    errcode::T_ENTRY_FAILED,
+                    st.error.unwrap_or_else(|| "代理入口未能启动".into()),
+                )),
+                Err(p) => Some(p),
+            };
+            if let Some(p) = entry_problem {
+                problem = Some(p);
                 clash = Self::clash_direct_everywhere(&cfg.clash).await;
                 sys = self.sysproxy_off().await;
                 effective = Effective::Blocked;
@@ -423,11 +463,17 @@ impl Takeover {
                 } else {
                     effective = Effective::Blocked;
                     problem = Some(if sys.overridden {
-                        "系统代理已被其他程序修改。关闭再打开“接管网络”可重新设置".into()
+                        Problem::new(
+                            errcode::T_SYSPROXY_OVERRIDDEN,
+                            "系统代理已被其他程序修改。关闭再打开“接管网络”可重新设置",
+                        )
                     } else {
-                        sys.error
-                            .clone()
-                            .unwrap_or_else(|| "设置系统代理失败".into())
+                        Problem::new(
+                            sys.error_code.unwrap_or(errcode::T_SYSPROXY_FAILED),
+                            sys.error
+                                .clone()
+                                .unwrap_or_else(|| "设置系统代理失败".into()),
+                        )
                     });
                 }
             } else {
@@ -440,44 +486,60 @@ impl Takeover {
                 let (mut st, client, members) = probe_clash(&cfg.clash, pipes_for(cfg.mode)).await;
                 match &client {
                     Some(c) if st.group_exists => {
-                        Self::select(c, &cfg.clash, &members, &mut st, &cfg.clash.target).await;
-                        effective = if st.error.is_none() {
+                        problem =
+                            Self::select(c, &cfg.clash, &members, &mut st, &cfg.clash.target).await;
+                        effective = if problem.is_none() {
                             Effective::Clash
                         } else {
                             Effective::Blocked
                         };
-                        problem = st.error.clone();
                     }
                     Some(_) => {
                         effective = Effective::Blocked;
                         problem = Some(match (cfg.mode, &verge) {
-                            (TakeoverMode::ClashVerge, Some(v)) if v.injected => format!(
-                                "已写入 {app} 全局扩展脚本。请在 {app} 中重新加载配置（或重启 {app}）后生效"
+                            (TakeoverMode::ClashVerge, Some(v)) if v.injected => Problem::new(
+                                errcode::T_VERGE_RELOAD,
+                                format!(
+                                    "已写入 {app} 全局扩展脚本。请在 {app} 中重新加载配置（或重启 {app}）后生效"
+                                ),
                             ),
-                            (TakeoverMode::ClashVerge, Some(v)) => v
-                                .error
-                                .clone()
-                                .unwrap_or_else(|| format!("未能写入 {app} 的扩展脚本")),
-                            _ => format!(
-                                "{app} 当前配置里没有 {} 策略组，请在设置中复制联动脚本并在 {app} 中启用",
-                                cfg.clash.group
+                            (TakeoverMode::ClashVerge, Some(v)) => Problem::new(
+                                errcode::T_VERGE_INJECT,
+                                v.error
+                                    .clone()
+                                    .unwrap_or_else(|| format!("未能写入 {app} 的扩展脚本")),
+                            ),
+                            _ => Problem::new(
+                                errcode::T_GROUP_MISSING,
+                                format!(
+                                    "{app} 当前配置里没有 {} 策略组，请在设置中复制联动脚本并在 {app} 中启用",
+                                    cfg.clash.group
+                                ),
                             ),
                         });
                     }
                     None => {
                         effective = Effective::Blocked;
-                        problem = Some(
-                            if cfg.mode == TakeoverMode::ClashMi
-                                && cfg.clash.controller.trim().is_empty()
-                            {
-                                "没有找到正在运行的 Clash Mi。请确认它已启动，或在设置的 Clash 联动中填写它的控制接口地址".into()
-                            } else {
+                        let detail = st.error.clone().unwrap_or_default();
+                        problem = Some(if !cfg.clash.controller.trim().is_empty() {
+                            Problem::new(
+                                errcode::T_CONTROLLER_UNREACHABLE,
                                 format!(
-                                    "没有找到正在运行的 {app}（{}）",
-                                    st.error.clone().unwrap_or_default()
-                                )
-                            },
-                        );
+                                    "无法连接设置中填写的控制接口 {}（{detail}）",
+                                    cfg.clash.controller.trim()
+                                ),
+                            )
+                        } else if cfg.mode == TakeoverMode::ClashMi {
+                            Problem::new(
+                                errcode::T_MI_NOT_FOUND,
+                                "没有找到正在运行的 Clash Mi。请确认它已启动，或在设置的 Clash 联动中填写它的控制接口地址",
+                            )
+                        } else {
+                            Problem::new(
+                                errcode::T_VERGE_NOT_FOUND,
+                                format!("没有找到正在运行的 {app}（{detail}）"),
+                            )
+                        });
                     }
                 }
                 clash = st;
@@ -488,8 +550,10 @@ impl Takeover {
         if rt.effective != Some(effective) {
             tracing::info!("接管状态：{effective:?}");
         }
-        if problem.is_some() && problem != rt.problem {
-            tracing::warn!("接管网络：{}", problem.as_deref().unwrap_or_default());
+        if let Some(p) = &problem
+            && Some(p) != rt.problem.as_ref()
+        {
+            tracing::warn!("接管网络 [{}]：{}", p.code, p.message);
         }
         *rt = Runtime {
             effective: Some(effective),

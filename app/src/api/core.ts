@@ -13,6 +13,7 @@ import type {
   TakeoverMode,
   TakeoverStatus,
 } from "./types";
+import { CodedError, GUI_CODES } from "@/utils/errors";
 
 export class CoreClient {
   constructor(readonly endpoint: ControlEndpoint) {}
@@ -20,22 +21,30 @@ export class CoreClient {
   private async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown, timeoutMs = 4000): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.endpoint.token}` };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await fetch(this.endpoint.base_url + path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (res.status === 401) throw new Error("内核拒绝了访问令牌");
+    let res: Response;
+    try {
+      res = await fetch(this.endpoint.base_url + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      const timeout = e instanceof DOMException && e.name === "TimeoutError";
+      throw new CodedError(GUI_CODES.unreachable, timeout ? "内核响应超时" : "无法连接内核控制接口");
+    }
+    if (res.status === 401) throw new CodedError(GUI_CODES.token, "内核拒绝了访问令牌");
     if (!res.ok) {
+      let code: string = GUI_CODES.http;
       let msg = `内核返回 HTTP ${res.status}`;
       try {
-        const err = (await res.json()) as { error?: string };
+        const err = (await res.json()) as { code?: string; error?: string };
         if (err.error) msg = err.error;
+        if (err.code) code = err.code;
       } catch {
         /* not JSON */
       }
-      throw new Error(msg);
+      throw new CodedError(code, msg);
     }
     return (await res.json()) as T;
   }

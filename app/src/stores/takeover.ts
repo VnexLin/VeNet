@@ -5,6 +5,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import * as tauri from "@/api/tauri";
 import type { TakeoverMode, TakeoverStatus } from "@/api/types";
 import { errorMessage } from "@/utils/format";
+import { formatProblem } from "@/utils/errors";
 import { useServiceStore } from "./service";
 
 const POLL_MS = 3000;
@@ -43,7 +44,7 @@ export const useTakeoverStore = defineStore("takeover", () => {
       return "内核未运行";
     }
     if (!s) return "读取中…";
-    if (s.effective === "blocked") return s.problem ?? EFFECTIVE_TEXT.blocked;
+    if (s.effective === "blocked") return s.problem ? formatProblem(s.problem) : EFFECTIVE_TEXT.blocked;
     if (s.effective === "system_proxy") return `${EFFECTIVE_TEXT.system_proxy}（127.0.0.1:${s.port}）`;
     return EFFECTIVE_TEXT[s.effective];
   });

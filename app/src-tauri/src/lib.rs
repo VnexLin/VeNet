@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use venet_common::api::CommandResult;
 use venet_common::control::ControlInfo;
+use venet_common::errcode::{self, tagged};
 use venet_common::svc::{self, ServiceSnapshot};
 use venet_common::{CORE_EXE_NAME, elevate, paths, security};
 
@@ -34,7 +35,8 @@ struct ControlEndpoint {
 }
 
 fn core_exe() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法确定程序路径：{e}"))?;
+    let exe = std::env::current_exe()
+        .map_err(|e| tagged(errcode::S_CORE_MISSING, format!("无法确定程序路径：{e}")))?;
     Ok(exe.with_file_name(CORE_EXE_NAME))
 }
 
@@ -52,7 +54,8 @@ fn registered_exe(binary_path: &str) -> String {
 #[tauri::command]
 async fn service_status() -> Result<ServiceStatus, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let snapshot = svc::query().map_err(|e| format!("查询服务状态失败：{e}"))?;
+        let snapshot =
+            svc::query().map_err(|e| tagged(errcode::S_QUERY, format!("查询服务状态失败：{e}")))?;
         let core = core_exe()?;
         let path_mismatch = snapshot
             .binary_path
@@ -72,23 +75,30 @@ async fn service_status() -> Result<ServiceStatus, String> {
 
 #[tauri::command]
 async fn service_start() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| svc::start().map_err(|e| format!("启动服务失败：{e}")))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(|| {
+        svc::start().map_err(|e| tagged(errcode::S_START, format!("启动服务失败：{e}")))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn service_stop() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| svc::stop().map_err(|e| format!("停止服务失败：{e}")))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(|| {
+        svc::stop().map_err(|e| tagged(errcode::S_STOP, format!("停止服务失败：{e}")))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Runs `venet-core.exe <args> --result-file <tmp>` elevated and reads the result.
 fn run_core_elevated(mut args: Vec<String>) -> Result<CommandResult, String> {
     let exe = core_exe()?;
     if !exe.is_file() {
-        return Err(format!("找不到内核程序：{}", exe.display()));
+        return Err(tagged(
+            errcode::S_CORE_MISSING,
+            format!("找不到内核程序：{}", exe.display()),
+        ));
     }
     let result_file =
         std::env::temp_dir().join(format!("venet-{}-{}.json", std::process::id(), args[0]));
@@ -96,22 +106,26 @@ fn run_core_elevated(mut args: Vec<String>) -> Result<CommandResult, String> {
     args.push("--result-file".into());
     args.push(result_file.display().to_string());
 
-    let code = elevate::run_elevated(&exe, &args).map_err(|e| e.to_string())?;
+    let code = elevate::run_elevated(&exe, &args).map_err(|e| match e {
+        elevate::ElevateError::Cancelled => tagged(errcode::S_UAC_CANCELLED, e),
+        _ => tagged(errcode::S_ELEVATE, e),
+    })?;
     let parsed = std::fs::read_to_string(&result_file)
         .ok()
         .and_then(|t| serde_json::from_str::<CommandResult>(&t).ok());
     let _ = std::fs::remove_file(&result_file);
-    match parsed {
-        Some(r) => Ok(r),
-        None => Ok(CommandResult {
-            ok: code == 0,
-            message: if code == 0 {
-                "完成".into()
-            } else {
-                format!("内核进程退出码 {code}")
-            },
-        }),
+    let mut r = parsed.unwrap_or_else(|| CommandResult {
+        ok: code == 0,
+        message: if code == 0 {
+            "完成".into()
+        } else {
+            format!("内核进程退出码 {code}")
+        },
+    });
+    if !r.ok {
+        r.message = tagged(errcode::S_INSTALL, &r.message);
     }
+    Ok(r)
 }
 
 #[tauri::command]
@@ -119,8 +133,8 @@ async fn service_install(auto_start: bool) -> Result<CommandResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // Pass our own SID: with over-the-shoulder elevation the elevated
         // process runs as a different (admin) account.
-        let sid =
-            security::current_user_sid().map_err(|e| format!("获取当前用户 SID 失败：{e}"))?;
+        let sid = security::current_user_sid()
+            .map_err(|e| tagged(errcode::S_USER_SID, format!("获取当前用户 SID 失败：{e}")))?;
         let mut args = vec!["install".to_string(), "--user-sid".into(), sid];
         if auto_start {
             args.push("--auto-start".into());
@@ -146,7 +160,8 @@ async fn service_uninstall(purge: bool) -> Result<CommandResult, String> {
 
 #[tauri::command]
 fn control_endpoint() -> Result<ControlEndpoint, String> {
-    let info = ControlInfo::load(&paths::control_file()).map_err(|e| e.to_string())?;
+    let info = ControlInfo::load(&paths::control_file())
+        .map_err(|e| tagged(errcode::C_CONTROL_FILE, format!("读取控制文件失败：{e}")))?;
     Ok(ControlEndpoint {
         base_url: info.base_url(),
         ws_url: format!("ws://{}/api/v1/ws", info.listen),
@@ -162,10 +177,14 @@ fn refresh_system_proxy() -> Result<(), String> {
         INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
     };
     unsafe {
-        InternetSetOptionW(None, INTERNET_OPTION_SETTINGS_CHANGED, None, 0)
-            .map_err(|e| format!("通知代理设置变更失败：{e}"))?;
+        InternetSetOptionW(None, INTERNET_OPTION_SETTINGS_CHANGED, None, 0).map_err(|e| {
+            tagged(
+                errcode::S_REFRESH_PROXY,
+                format!("通知代理设置变更失败：{e}"),
+            )
+        })?;
         InternetSetOptionW(None, INTERNET_OPTION_REFRESH, None, 0)
-            .map_err(|e| format!("刷新代理设置失败：{e}"))?;
+            .map_err(|e| tagged(errcode::S_REFRESH_PROXY, format!("刷新代理设置失败：{e}")))?;
     }
     Ok(())
 }

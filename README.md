@@ -31,6 +31,27 @@ Rust（stable, MSVC）、VS Build Tools（C++）、WebView2、Node.js、pnpm。p
 
 ## 开发
 
+**一键调试**（推荐）：在项目根目录运行，或直接双击 `dev.cmd`：
+
+```powershell
+.\dev.cmd
+```
+
+| 参数 | 作用 |
+|---|---|
+| （无）/ `-Mode app` | 编译内核 → 新窗口运行控制台内核（数据在 `.dev-data`，调试日志）→ 启动 Tauri 开发窗口；关闭后自动让内核正常退出 |
+| `-Mode web` | 同上，但只启动 Vite，并在浏览器打开已带令牌的页面（`-NoOpen` 不自动打开） |
+| `-Mode core` | 只在当前窗口运行内核 |
+| `-Mode service` | 不起控制台内核，Tauri 开发窗口连接已安装的服务 |
+| `-Log trace` | 内核日志级别（默认 debug） |
+| `-NoBuild` | 跳过 `cargo build` |
+
+脚本只设置子进程的环境变量，不改任何全局设置。如果服务正在运行或控制端口被占用，脚本会提示原因后退出。
+
+接手开发请先读 [docs/HANDOFF.md](docs/HANDOFF.md)（方案、运行结构、代码地图、进度和约定）。界面报错开头的 `[VN-…]` 报错码见 [docs/ERRORS.md](docs/ERRORS.md)。
+
+**手动方式：**
+
 ```powershell
 pnpm --dir app install
 cargo build -p venet-core
@@ -104,6 +125,7 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 | PUT | `/settings/port` | `{port}`：代理入口端口 |
 | PUT | `/settings/clash` | `{controller, secret?, group, target}` |
 | POST | `/clash/test` | 检查 Clash 控制接口与策略组 |
+| POST | `/shutdown` | 控制台模式正常退出（调试脚本使用） |
 | GET | `/clash/script?dialer=` | 联动脚本（文本） |
 | GET | `/takeover/preflight` | 系统模式开启前的冲突检测 |
 
