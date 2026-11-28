@@ -126,6 +126,9 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 | PUT | `/settings/clash` | `{controller, secret?, group, target}` |
 | POST | `/clash/test` | 检查 Clash 控制接口与策略组 |
 | POST | `/shutdown` | 控制台模式正常退出（调试脚本使用） |
+| GET | `/vnic` | VeNet 虚拟网卡状态 |
+| POST | `/vnic/install` | 安装（创建）VeNet 虚拟网卡 |
+| POST | `/vnic/uninstall` | 删除虚拟网卡，没有其他程序使用时一并删除 Wintun 驱动 |
 | GET | `/clash/script?dialer=` | 联动脚本（文本） |
 | GET | `/takeover/preflight` | 系统模式开启前的冲突检测 |
 

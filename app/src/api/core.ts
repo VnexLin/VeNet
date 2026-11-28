@@ -12,6 +12,7 @@ import type {
   Preflight,
   TakeoverMode,
   TakeoverStatus,
+  VnicStatus,
 } from "./types";
 import { CodedError, GUI_CODES } from "@/utils/errors";
 
@@ -79,6 +80,19 @@ export class CoreClient {
 
   connections(): Promise<ConnView[]> {
     return this.request("GET", "/api/v1/connections");
+  }
+
+  vnic(): Promise<VnicStatus> {
+    return this.request("GET", "/api/v1/vnic");
+  }
+
+  /** Creating the first Wintun adapter installs the driver, which can take a while. */
+  installVnic(): Promise<ActionResult> {
+    return this.request("POST", "/api/v1/vnic/install", {}, 60000);
+  }
+
+  uninstallVnic(): Promise<ActionResult> {
+    return this.request("POST", "/api/v1/vnic/uninstall", {}, 60000);
   }
 
   setAdapterEnabled(id: string, enabled: boolean): Promise<ActionResult> {

@@ -43,6 +43,7 @@ const s = computed(() => service.status);
 const busy = computed(() => service.busy !== null);
 const canStart = computed(() => service.state === "stopped");
 const canStop = computed(() => service.state === "running");
+const debugCore = computed(() => service.connected && service.health?.mode === "console");
 </script>
 
 <template>
@@ -63,6 +64,10 @@ const canStop = computed(() => service.state === "running");
       </div>
 
       <NAlert v-if="!inTauri" type="info" :bordered="false" class="alert">在浏览器中预览时无法管理服务。</NAlert>
+      <NAlert v-if="debugCore" type="warning" :bordered="false" class="alert" title="当前连接的是调试内核">
+        界面正连接 dev.cmd 启动的控制台内核（数据在 {{ service.health?.data_dir }}），它占用了控制端口，安装的服务无法同时运行。
+        要调试服务：关闭 dev.cmd 后改用 <span class="mono">.\dev.cmd -Mode service</span>，再在这里安装。
+      </NAlert>
       <NAlert v-else-if="service.statusError" type="error" :bordered="false" class="alert">{{ service.statusError }}</NAlert>
       <NAlert v-else-if="s && !s.core_exe_exists" type="error" :bordered="false" class="alert">
         找不到内核程序 {{ s.core_exe }}，请先构建 venet-core。

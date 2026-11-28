@@ -6,6 +6,7 @@ import PageHeader from "@/components/PageHeader.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import ServiceCallout from "@/components/ServiceCallout.vue";
 import ProbeBadge from "@/components/ProbeBadge.vue";
+import VnicCard from "@/components/VnicCard.vue";
 import { useServiceStore } from "@/stores/service";
 import { useAdaptersPolling } from "@/stores/adapters";
 import { useAdapterActions } from "@/composables/useAdapterActions";
@@ -20,7 +21,11 @@ const openUnregister = actions.unregister;
 
 const view = computed(() => store.view);
 const candidates = computed(() => view.value?.adapters.filter((a) => !a.registered_id && !a.block_reason) ?? []);
-const blocked = computed(() => view.value?.adapters.filter((a) => !a.registered_id && a.block_reason) ?? []);
+// VeNet's own virtual adapter has its own card.
+const ownGuid = computed(() => store.vnic?.guid.toUpperCase());
+const blocked = computed(
+  () => view.value?.adapters.filter((a) => !a.registered_id && a.block_reason && a.guid.toUpperCase() !== ownGuid.value) ?? [],
+);
 
 const defaultRoute = computed(() => {
   const r = view.value?.default_route;
@@ -83,6 +88,8 @@ function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
           {{ c.name }} {{ c.family === "v4" ? "IPv4" : "IPv6" }} → {{ formatMetric(c.original) }}（网卡重新连接后自动恢复）
         </div>
       </NAlert>
+
+      <VnicCard />
 
       <!-- Registered -->
       <h2 class="section-title">已注册 <span class="count">{{ view.registered.length }}</span></h2>

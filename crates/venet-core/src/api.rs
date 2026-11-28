@@ -22,6 +22,9 @@
 //! - `GET /clash/script?dialer=`      — stand-alone link script (text)
 //! - `GET /takeover/preflight`        — conflicts to confirm before system mode
 //! - `POST /shutdown`                 — graceful stop (console mode only)
+//! - `GET /vnic`                      — VeNet's virtual adapter (Wintun)
+//! - `POST /vnic/install`             — create it (re-created on every start)
+//! - `POST /vnic/uninstall`           — remove it and, if unused, the Wintun driver
 //!
 //! Errors are `{"code": "VN-A…", "error": "..."}` with status 400 (request) or
 //! 500 (internal); codes are documented in docs/ERRORS.md.
@@ -51,6 +54,7 @@ use crate::logging;
 use crate::netif::discover;
 use crate::runtime::AppState;
 use crate::takeover::{ClashState, Preflight, TakeoverStatus};
+use crate::vnic::VnicStatus;
 
 /// Error body for failed requests: `{"code": "VN-A…", "error": "…"}`
 /// (codes are listed in docs/ERRORS.md).
@@ -247,6 +251,53 @@ async fn clash_test(State(state): State<Arc<AppState>>) -> Json<ClashState> {
     Json(state.takeover.test_clash().await)
 }
 
+fn vnic_view(state: &AppState) -> crate::vnic::VnicStatus {
+    state.vnic.status(state.adapters.config().vnic_installed)
+}
+
+async fn vnic_get(State(state): State<Arc<AppState>>) -> Result<Json<VnicStatus>, ApiError> {
+    let st = state.clone();
+    blocking(move || Ok(vnic_view(&st))).await.map(Json)
+}
+
+/// Creates VeNet's virtual adapter and remembers it (re-created on start).
+async fn vnic_install(State(state): State<Arc<AppState>>) -> Result<Json<ActionResult>, ApiError> {
+    let st = state.clone();
+    blocking(move || {
+        st.vnic.ensure()?;
+        st.adapters.update_config(|c| c.vnic_installed = true)?;
+        let v = vnic_view(&st);
+        Ok(ActionResult {
+            ok: true,
+            message: format!("已安装虚拟网卡 {}", v.name),
+            details: v
+                .driver_version
+                .map(|d| vec![format!("Wintun 驱动版本 {d}")])
+                .unwrap_or_default(),
+        })
+    })
+    .await
+    .map(Json)
+}
+
+/// Removes VeNet's virtual adapter and (when unused) the Wintun driver.
+async fn vnic_uninstall(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<ActionResult>, ApiError> {
+    let st = state.clone();
+    blocking(move || {
+        let line = st.vnic.uninstall()?;
+        st.adapters.update_config(|c| c.vnic_installed = false)?;
+        Ok(ActionResult {
+            ok: true,
+            message: format!("已删除虚拟网卡 {}", crate::vnic::VNIC_NAME),
+            details: vec![line],
+        })
+    })
+    .await
+    .map(Json)
+}
+
 /// Graceful stop of a console-mode core (used by scripts/dev.ps1). The
 /// service is stopped through the SCM instead.
 async fn shutdown(State(state): State<Arc<AppState>>) -> Result<StatusCode, ApiError> {
@@ -371,6 +422,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/clash/script", get(clash_script_get))
         .route("/api/v1/takeover/preflight", get(takeover_preflight))
         .route("/api/v1/shutdown", post(shutdown))
+        .route("/api/v1/vnic", get(vnic_get))
+        .route("/api/v1/vnic/install", post(vnic_install))
+        .route("/api/v1/vnic/uninstall", post(vnic_uninstall))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         // CORS wraps auth, so preflight requests are answered without a token.
         .layer(cors)

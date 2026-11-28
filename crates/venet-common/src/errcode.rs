@@ -43,6 +43,8 @@ pub const ALL: &[(&str, &str)] = &[
     (A_NO_IPV4, "网卡没有可用的 IPv4 地址"),
     (A_ENUM_ADAPTERS, "枚举网卡失败"),
     (A_CONFIG_IO, "读写配置文件失败"),
+    (A_VNIC_DLL, "无法加载 wintun.dll"),
+    (A_VNIC_CREATE, "创建虚拟网卡失败"),
     (A_INTERNAL, "内核内部错误"),
     (S_CORE_MISSING, "找不到内核程序"),
     (S_QUERY, "查询服务状态失败"),
@@ -91,6 +93,8 @@ pub const A_METRIC_RESTORE: &str = "VN-A208";
 pub const A_NO_IPV4: &str = "VN-A209";
 pub const A_ENUM_ADAPTERS: &str = "VN-A210";
 pub const A_CONFIG_IO: &str = "VN-A301";
+pub const A_VNIC_DLL: &str = "VN-A401";
+pub const A_VNIC_CREATE: &str = "VN-A402";
 pub const A_INTERNAL: &str = "VN-A500";
 
 // --- S: service management (GUI) -------------------------------------------

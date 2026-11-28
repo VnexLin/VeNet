@@ -242,6 +242,20 @@ export interface AdaptersView {
   scanned_at_ms: number;
 }
 
+/** VeNet's own virtual adapter (Wintun), GET /api/v1/vnic. */
+export interface VnicStatus {
+  name: string;
+  /** `{XXXXXXXX-...}`, same format as AdapterEntry.guid. */
+  guid: string;
+  installed: boolean;
+  present: boolean;
+  if_index: number | null;
+  dll_path: string | null;
+  driver_version: string | null;
+  can_manage: boolean;
+  error: string | null;
+}
+
 export interface ActionResult {
   ok: boolean;
   message: string;

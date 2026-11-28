@@ -40,6 +40,13 @@ export function useServiceActions() {
               ? "将使用当前目录下的 venet-core.exe 更新服务配置并重启服务。需要管理员授权。"
               : "将注册 Windows 服务 VeNetCore（以 SYSTEM 身份运行），并只允许你和管理员读取它的访问令牌。接下来会弹出 UAC 授权窗口。",
           ),
+          service.health?.mode === "console"
+            ? h(
+                "div",
+                { style: "line-height:1.7;color:var(--warn)" },
+                "注意：调试内核正在运行并占用控制端口，服务会安装但不会启动。关闭调试内核后再启动服务。",
+              )
+            : null,
           h(NCheckbox, { checked: autoStart.value, "onUpdate:checked": (v: boolean) => (autoStart.value = v) }, () => "开机自动启动"),
         ]),
       positiveText: reinstall ? "重新安装" : "安装",

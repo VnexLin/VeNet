@@ -552,13 +552,19 @@ pub fn release_all_for_uninstall() -> anyhow::Result<Vec<String>> {
         }
     }
     cfg.takeover = false;
-    // Clash Verge script block injected by VeNet.
-    if let Some(path) = cfg.verge_injected.take() {
-        match crate::clash_script::verge_remove(std::path::Path::new(&path)) {
-            Ok(true) => lines.push("已从 Clash Verge 全局扩展脚本移除 VeNet 联动".to_string()),
-            Ok(false) => {}
-            Err(e) => lines.push(format!("移除 Clash Verge 联动失败：{e:#}")),
+    // VeNet's virtual adapter is gone with the stopped service; remove the
+    // Wintun driver too unless other programs still use it.
+    if std::mem::take(&mut cfg.vnic_installed) {
+        match crate::vnic::uninstall_driver_standalone() {
+            Ok(line) => lines.push(line),
+            Err(e) => lines.push(format!("删除 Wintun 驱动失败：{e:#}")),
         }
+    }
+    // Clash Verge's original global script.
+    match crate::clash_script::verge_release(&mut cfg) {
+        Ok(Some(line)) => lines.push(line),
+        Ok(None) => {}
+        Err(e) => lines.push(format!("还原 Clash Verge 全局扩展脚本失败：{e:#}")),
     }
 
     if count == 0 && changes.is_empty() {

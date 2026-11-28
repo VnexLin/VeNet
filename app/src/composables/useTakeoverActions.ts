@@ -69,9 +69,9 @@ export function useTakeoverActions() {
         h("div", { class: "dlg-note" }, [
           h("p", { style: "margin:0 0 8px" }, "VeNet 将把联动代码写入 Clash Verge Rev 的「全局扩展脚本」（profiles\\Script.js）：Clash 先按自己的规则分流，原本直连的流量交给 VeNet 并线。"),
           h("ul", { class: "dlg-list" }, [
-            h("li", "你原有的脚本内容保持不变，首次写入前会备份为 Script.js.venet-backup；"),
+            h("li", "只在“接管网络”打开时写入；写入前会把原脚本逐字节备份（首次还会另存一份 Script.js.venet-backup，已有的不会覆盖）；"),
             h("li", "写入后需要在 Clash Verge 中重新加载配置（或重启 Clash Verge）一次；"),
-            h("li", "切换到其他模式或删除 VeNet 服务时，联动代码会自动移除。"),
+            h("li", "关闭接管、切换模式、停止或删除 VeNet 服务时，自动还原原脚本；如果期间你改过脚本，只移除联动代码、保留你的修改。"),
           ]),
         ]),
       "写入并使用",

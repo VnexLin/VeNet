@@ -84,6 +84,9 @@ fn run_service() -> anyhow::Result<()> {
         })
     })();
 
+    if let Err(e) = &result {
+        tracing::error!("内核异常退出：{e:#}");
+    }
     // A non-zero service-specific code lets the SCM failure actions restart us.
     let exit = if result.is_ok() {
         ServiceExitCode::Win32(0)

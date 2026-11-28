@@ -53,6 +53,47 @@ fn require_admin() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Waits for a service just started to reach Running and stay there for a
+/// moment (it reports Running before binding its ports). Fails fast when it
+/// stops instead, with its exit code and where to look.
+fn wait_until_running(service: &windows_service::service::Service) -> anyhow::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut running_since: Option<Instant> = None;
+    loop {
+        let status = service.query_status()?;
+        match status.current_state {
+            ServiceState::Running => {
+                let since = *running_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_secs(2) {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            ServiceState::Stopped => bail!(
+                "服务启动后立即退出（退出码 {:?}）。原因见日志 {}",
+                status.exit_code,
+                paths::logs_dir().display()
+            ),
+            state if Instant::now() >= deadline => {
+                bail!("等待服务启动超时（当前 {state:?}）")
+            }
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// The control address from control.json when something already listens on
+/// it, e.g. a console-mode core started by dev.cmd.
+fn control_port_in_use() -> Option<String> {
+    let listen = ControlInfo::load(&paths::control_file())
+        .map(|i| i.listen)
+        .unwrap_or_else(|_| DEFAULT_CONTROL_LISTEN.to_string());
+    match std::net::TcpListener::bind(&listen) {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Some(listen),
+        _ => None,
+    }
+}
+
 fn wait_for_state(
     service: &windows_service::service::Service,
     target: ServiceState,
@@ -191,15 +232,24 @@ pub fn install(opts: InstallOptions) -> anyhow::Result<String> {
     grant_user_control(&sid)?;
 
     let mut started = false;
+    let mut note = String::new();
     if opts.start {
         if service.query_status()?.current_state != ServiceState::Stopped {
             // Reinstall over a running instance: restart so the new config/binary take effect.
             service.stop().context("停止旧服务失败")?;
             wait_for_state(&service, ServiceState::Stopped, Duration::from_secs(20))?;
         }
-        service.start::<&str>(&[]).context("启动服务失败")?;
-        wait_for_state(&service, ServiceState::Running, Duration::from_secs(15))?;
-        started = true;
+        if let Some(addr) = control_port_in_use() {
+            // Starting would only crash-loop the service on the busy port.
+            note = format!(
+                "
+未启动：控制端口 {addr} 已被其他进程占用（通常是 dev.cmd 启动的调试内核）。关闭调试内核后，在设置里点击“启动”即可。"
+            );
+        } else {
+            service.start::<&str>(&[]).context("启动服务失败")?;
+            wait_until_running(&service)?;
+            started = true;
+        }
     }
 
     Ok(format!(
@@ -212,7 +262,7 @@ pub fn install(opts: InstallOptions) -> anyhow::Result<String> {
         },
         if started { "已启动" } else { "未启动" },
         exe.display()
-    ))
+    ) + &note)
 }
 
 fn remove_dir_with_retry(dir: &Path) -> anyhow::Result<()> {

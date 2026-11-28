@@ -98,6 +98,7 @@ crates/venet-core/src/
   proxy/relay.rs              双向拷贝 + 实时计数
   conntrack.rs                活跃连接表
   takeover.rs                 接管开关与三种模式、预检、释放
+  vnic.rs                     VeNet 虚拟网卡：动态加载 wintun.dll，创建/移除网卡（固定 GUID），删除驱动
   sysproxy.rs                 HKU\<SID> 或 HKCU 系统代理读写、逐字节备份恢复、用户目录
   mihomo.rs                   mihomo 控制接口客户端（命名管道 / TCP），切换策略组
   clash_script.rs             联动脚本生成；Clash Verge 全局 Script.js 注入与移除
@@ -137,10 +138,11 @@ scripts/dev.ps1, dev.cmd      调试启动脚本
   - 界面在状态变化后调用 `InternetSetOption` 让 WinINet 刷新。
   - 预检 `/takeover/preflight` 检查三项：其他程序的系统代理、默认出口是否为虚拟网卡、Clash 是否在运行。
 - **Clash Verge**：
-  - 选择该模式时（界面会先确认）向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles\Script.js` 末尾追加带 `// >>> VeNet BEGIN` / `// <<< VeNet END` 标记的代码块。代码块用 `main = (function(userMain){...})(main)` 包装用户原有的 `main`，首次写入前备份为 `.venet-backup`。
+  - **只在接管打开时**（选择该模式时界面会先确认）向 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\profiles\Script.js` 末尾追加带 `// >>> VeNet BEGIN` / `// <<< VeNet END` 标记的代码块。代码块用 `main = (function(userMain){...})(main)` 包装用户原有的 `main`。
+  - 写入前把原文件逐字节存进 config.json 的 `verge_backup`（`original` + `written`，先持久化再写文件），另存一份 `Script.js.venet-backup` 方便用户找到（已存在则不覆盖）。
   - 写入后需要用户在 Clash Verge 中“重新加载配置”一次，因为无法从外部触发它重新生成配置。
   - 控制管道按前缀 `verge-mihomo` 自动查找。实测名称是 `\\.\pipe\verge-mihomo-production-<hash>`，和配置文件里写的不一样，所以必须枚举。访问不需要 secret。
-  - 切换模式或删除服务时移除代码块。
+  - 关闭接管、切换模式、服务停止或删除时还原：文件仍等于 `written` 就写回 `original`（原本不存在就删除）；被改过就只去掉代码块，保留用户修改。旧版本留下的 `verge_injected` 只做去块处理。
 - **Clash Mi**：本机没有安装，无法确认它的配置格式和管道名。目前猜测管道前缀为 `clashmi` / `clash-mi`，可以在设置里手动填写控制接口；联动脚本需要用户手动应用。
 - **联动脚本（clash_script.rs，唯一来源）**：
   - 把规则、子规则、策略组成员里所有 `DIRECT` 改为 `VeNet`；
@@ -176,6 +178,9 @@ scripts/dev.ps1, dev.cmd      调试启动脚本
 | POST | /clash/test | 检查 Clash 连接与策略组 |
 | GET | /clash/script?dialer= | 联动脚本文本 |
 | POST | /shutdown | 控制台模式正常退出（调试脚本使用） |
+| GET | /vnic | 虚拟网卡状态（是否安装、是否存在、接口序号、驱动版本、DLL 路径） |
+| POST | /vnic/install | 创建虚拟网卡并记住（每次内核启动时重建） |
+| POST | /vnic/uninstall | 移除虚拟网卡；没有其他程序使用时删除 Wintun 驱动 |
 
 ## 7. 开发与运行
 
@@ -212,13 +217,15 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | 接管开关与模式、HTTP 入口、UDP、系统代理、Clash Verge 注入 | 完成 |
 | M2 剩余部分 | 未做：NotifyIpInterfaceChange 热插拔（目前是 3 秒轮询）、健康检查与加权调度、**按目标粘滞**（一致性哈希 + TTL） |
 | M3 分段下载器 `bond-get` | 未做 |
-| M4 VeNet 自己的 TUN（系统模式升级） | 未做：wintun.dll 需征得用户同意后从 wintun.net 下载 |
+| M4a 虚拟网卡安装/删除 | 完成：wintun 0.14.1 已在用户同意后下载到 `third_party/wintun`（哈希与签名已核对）；网卡页“VeNet 虚拟网卡”卡片 |
+| M4b TUN 接管（系统模式升级） | 未做：给网卡设地址和路由、用户态协议栈、DNS、与 Clash TUN 共存 |
 | M5 打包 | 未做：externalBin 打包 venet-core、NSIS |
 
 **已实测**（本机，控制台模式，只有 WLAN）：网卡筛选；绑定网卡出站；SOCKS5、HTTP、UDP 转发；按网卡解析 DNS；Tailscale 绕过；约 49 Mbps 吞吐；Clash 管道连接；系统模式与 Clash Verge 的确认弹窗（都取消，没有改动系统）；脚本在用户真实 Script.js 的**副本**上运行正确；调试脚本可以正常停止内核。
 
 **未实测（需要用户同意或真实环境）**：
 - 服务安装与删除（UAC）；
+- 虚拟网卡的实际创建与删除（需要服务，会安装 Wintun 驱动）；
 - 服务模式下实际修改跃点数与恢复；
 - 系统模式实际写入并恢复系统代理；
 - 实际注入 Clash Verge 并重新加载后的联动；
@@ -243,6 +250,6 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
    - 加权调度：按实时吞吐和活跃连接数；
    - 用 `NotifyIpInterfaceChange` / `NotifyUnicastIpAddressChange` 替代轮询；
    - 定期给每条线做出网健康检查。
-3. **M4**：系统模式加入 TUN（wintun + Rust 用户态协议栈），复用 `proxy::connect` 和 `udp` 的出口逻辑；需要处理与 Clash TUN 共存，检测到时提示改用 Clash 模式。
+3. **M4b**：Wintun 网卡已能创建（`vnic.rs`，网卡随内核存在）。接下来做系统模式的 TUN 接管：Wintun 会话收发包，接 Rust 用户态协议栈；给网卡设地址和路由（改动前备份、关闭时恢复）；处理 DNS；复用 `proxy::connect` 和 `udp` 的出口逻辑。还要处理与 Clash TUN 共存：检测到时提示改用 Clash 模式。
 4. **M3** 分段下载器。
 5. **M5** 打包：把 venet-core 作为 sidecar，用 NSIS 安装，处理安装目录和服务路径。

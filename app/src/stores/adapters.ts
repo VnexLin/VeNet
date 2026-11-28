@@ -2,7 +2,7 @@
 // needs it is mounted (`useAdaptersPolling`).
 import { defineStore } from "pinia";
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
-import type { ActionResult, AdaptersView, ProbeResult } from "@/api/types";
+import type { ActionResult, AdaptersView, ProbeResult, VnicStatus } from "@/api/types";
 import { errorMessage } from "@/utils/format";
 import { useServiceStore } from "./service";
 
@@ -13,6 +13,7 @@ export type ProbeState = { status: "pending" } | { status: "done"; result: Probe
 export const useAdaptersStore = defineStore("adapters", () => {
   const service = useServiceStore();
   const view = shallowRef<AdaptersView | null>(null);
+  const vnic = shallowRef<VnicStatus | null>(null);
   const error = ref<string | null>(null);
   const loading = ref(false);
   const probes = reactive<Record<string, ProbeState>>({});
@@ -26,7 +27,9 @@ export const useAdaptersStore = defineStore("adapters", () => {
     if (!c) return;
     loading.value = true;
     try {
-      view.value = await c.adapters();
+      const [v, n] = await Promise.all([c.adapters(), c.vnic().catch(() => null)]);
+      view.value = v;
+      vnic.value = n;
       error.value = null;
     } catch (e) {
       error.value = errorMessage(e);
@@ -101,7 +104,7 @@ export const useAdaptersStore = defineStore("adapters", () => {
     },
   );
 
-  return { view, error, loading, probes, onlineRegistered, refresh, probe, probeUseful, register, unregister, acquire, release };
+  return { view, vnic, error, loading, probes, onlineRegistered, refresh, probe, probeUseful, register, unregister, acquire, release };
 });
 
 /** Keeps the adapter list fresh while the calling component is mounted. */

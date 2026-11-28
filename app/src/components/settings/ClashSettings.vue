@@ -128,7 +128,10 @@ async function copy() {
         <NAlert v-else-if="st?.verge?.injected && !clash?.group_exists" type="info" :bordered="false" class="alert">
           联动代码已写入 {{ st.verge.script_path }}。请在 Clash Verge 中重新加载配置（或重启 Clash Verge）后点“测试连接”。
         </NAlert>
-        <div v-else-if="st?.verge?.injected" class="muted small">联动代码已写入 {{ st.verge.script_path }}（切换模式或删除服务时自动移除）。</div>
+        <div v-else-if="st?.verge?.injected" class="muted small">联动代码已写入 {{ st.verge.script_path }}（原脚本已备份，关闭接管时自动还原）。</div>
+        <div v-else-if="st?.verge?.installed" class="muted small">
+          Clash Verge 的全局扩展脚本保持原样。打开“接管网络”时写入联动代码，关闭时还原。
+        </div>
       </template>
 
       <template v-if="mode === 'clash_mi'">

@@ -25,6 +25,7 @@ mod runtime;
 mod service;
 mod sysproxy;
 mod takeover;
+mod vnic;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -44,6 +44,8 @@ pub struct AppState {
     pub outbounds: Arc<OutboundSet>,
     pub conns: Arc<ConnTable>,
     pub takeover: Takeover,
+    /// VeNet's own virtual adapter (Wintun).
+    pub vnic: Arc<crate::vnic::Vnic>,
     pub stats: watch::Receiver<StatsSnapshot>,
     /// Becomes true when the core is shutting down (WebSocket sessions end on it).
     pub shutdown: watch::Receiver<bool>,
@@ -123,6 +125,7 @@ pub async fn serve(
         outbounds: outbounds.clone(),
         conns,
         takeover: Takeover::new(adapters.clone(), entry),
+        vnic: Arc::new(crate::vnic::Vnic::new(venet_common::security::is_elevated())),
         stats: stats_rx,
         shutdown: shutdown_rx,
         stop: Arc::new(tokio::sync::Notify::new()),
@@ -135,6 +138,15 @@ pub async fn serve(
             tokio::task::spawn_blocking(move || st.refresh_outbounds_blocking()).await
         {
             tracing::warn!("初次扫描网卡失败：{e:#}");
+        }
+    }
+    // Re-create VeNet's virtual adapter (it only exists while the core runs).
+    if state.adapters.config().vnic_installed {
+        let v = state.vnic.clone();
+        match tokio::task::spawn_blocking(move || v.ensure()).await {
+            Ok(Err(e)) => tracing::warn!("创建虚拟网卡失败：{e:#}"),
+            Err(e) => tracing::warn!("创建虚拟网卡任务异常：{e}"),
+            Ok(Ok(())) => {}
         }
     }
     let initial = state.takeover.apply().await;
@@ -211,6 +223,7 @@ pub async fn serve(
     let _ = fired_rx.wait_for(|v| *v).await;
     // Give Clash its DIRECT path back before anything else stops.
     state.takeover.release().await;
+    state.vnic.close();
     match tokio::time::timeout(SHUTDOWN_GRACE, server).await {
         Ok(Ok(Err(e))) => return Err(anyhow::Error::from(e).context("控制接口异常退出")),
         Err(_) => tracing::warn!("部分控制连接未能及时关闭，强制退出"),

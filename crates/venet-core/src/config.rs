@@ -30,8 +30,17 @@ pub struct CoreConfig {
     /// Original Windows proxy settings while VeNet's system proxy is active.
     #[serde(default)]
     pub sysproxy_backup: Option<crate::sysproxy::SysProxyBackup>,
-    /// Clash Verge script file that currently carries VeNet's block (for removal).
+    /// Clash Verge's original global script while VeNet's block is injected;
+    /// written back when the takeover ends.
     #[serde(default)]
+    pub verge_backup: Option<crate::clash_script::VergeBackup>,
+    /// VeNet's virtual adapter was installed by the user; the core re-creates
+    /// it on every start.
+    #[serde(default)]
+    pub vnic_installed: bool,
+    /// Legacy (before backups): script file carrying VeNet's block. Only read
+    /// to remove that block; never set any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verge_injected: Option<String>,
 }
 

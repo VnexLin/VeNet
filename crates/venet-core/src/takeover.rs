@@ -366,21 +366,31 @@ impl Takeover {
         })
     }
 
-    /// Clash Verge mode: make sure the block is injected (and up to date).
+    /// Takeover on in Clash Verge mode: back up the original script (first
+    /// time) and make sure the block is injected and up to date.
     async fn verge_on(&self, cfg: &CoreConfig) -> VergeState {
         let adapters = self.adapters.clone();
         let params_cfg = cfg.clone();
         tokio::task::spawn_blocking(move || {
-            let (mut st, changed, path) =
-                clash_script::verge_inject(&script_params(&params_cfg, false));
-            if let Some(path) = path {
-                let p = path.display().to_string();
-                if params_cfg.verge_injected.as_deref() != Some(p.as_str())
-                    && let Err(e) = adapters.update_config(|c| c.verge_injected = Some(p.clone()))
-                {
-                    st.error = Some(format!("{e:#}"));
-                }
+            // A block from a version without backups: take it out first, so the
+            // backup below records the user's own script.
+            if params_cfg.verge_injected.is_some() {
+                let _ = adapters.update_config(|c| {
+                    if let Err(e) = clash_script::verge_release(c) {
+                        tracing::warn!("移除旧版 Clash Verge 联动失败：{e:#}");
+                    }
+                });
             }
+            let backup = adapters.config().verge_backup;
+            let (st, changed) = clash_script::verge_inject(
+                &script_params(&params_cfg, false),
+                backup.as_ref(),
+                |b| {
+                    adapters
+                        .update_config(|c| c.verge_backup = Some(b.clone()))
+                        .map(|_| ())
+                },
+            );
             if changed {
                 tracing::info!("Clash Verge 需要重新加载配置后联动才会生效");
             }
@@ -393,32 +403,44 @@ impl Takeover {
         })
     }
 
-    /// Any other mode: remove a previously injected block.
-    async fn verge_off(&self, cfg: &CoreConfig) {
-        let Some(path) = cfg.verge_injected.clone() else {
-            return;
-        };
+    /// Takeover off, other mode, or shutdown: write Clash Verge's original
+    /// script back. Returns the state to show (Clash Verge mode only).
+    async fn verge_off(&self, cfg: &CoreConfig) -> Option<VergeState> {
         let adapters = self.adapters.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            match clash_script::verge_remove(std::path::Path::new(&path)) {
-                Ok(_) => {
-                    let _ = adapters.update_config(|c| c.verge_injected = None);
-                }
-                Err(e) => tracing::warn!("移除 Clash Verge 联动失败：{e:#}"),
+        let show = cfg.mode == TakeoverMode::ClashVerge;
+        let pending = cfg.verge_backup.is_some() || cfg.verge_injected.is_some();
+        tokio::task::spawn_blocking(move || {
+            let mut st = VergeState::default();
+            if show && let Ok(p) = clash_script::verge_script_path() {
+                st.installed = true;
+                st.script_path = Some(p.display().to_string());
             }
+            if pending {
+                let mut failed = None;
+                let saved = adapters.update_config(|c| {
+                    if let Err(e) = clash_script::verge_release(c) {
+                        failed = Some(e);
+                    }
+                });
+                if let Some(e) = failed.or(saved.err()) {
+                    tracing::warn!("还原 Clash Verge 全局扩展脚本失败：{e:#}");
+                    st.error = Some(format!("还原 Clash Verge 全局扩展脚本失败：{e:#}"));
+                }
+            }
+            show.then_some(st)
         })
-        .await;
+        .await
+        .unwrap_or_default()
     }
 
     /// Makes the running state match config.json.
     pub async fn apply(&self) -> TakeoverStatus {
         let _g = self.gate.lock().await;
         let cfg = self.adapters.config();
+        let verge_active = cfg.takeover && cfg.mode == TakeoverMode::ClashVerge;
         let mut verge = None;
-        if cfg.mode == TakeoverMode::ClashVerge {
+        if verge_active {
             verge = Some(self.verge_on(&cfg).await);
-        } else {
-            self.verge_off(&cfg).await;
         }
 
         let mut problem = None;
@@ -545,6 +567,10 @@ impl Takeover {
                 clash = st;
             }
         }
+        if !verge_active {
+            // After Clash is back on DIRECT, give it its original script.
+            verge = self.verge_off(&cfg).await;
+        }
 
         let mut rt = self.rt.lock().await;
         if rt.effective != Some(effective) {
@@ -566,8 +592,9 @@ impl Takeover {
         self.status().await
     }
 
-    /// Service shutdown: give traffic its original path back. The config is
-    /// unchanged, so the next start resumes the takeover.
+    /// Service shutdown: give traffic its original path back and Clash Verge
+    /// its original script. `takeover` stays as it is in config.json, so the
+    /// next start resumes the takeover.
     pub async fn release(&self) {
         let _g = self.gate.lock().await;
         let cfg = self.adapters.config();
@@ -575,6 +602,7 @@ impl Takeover {
             Self::clash_direct_everywhere(&cfg.clash).await;
             self.sysproxy_off().await;
         }
+        self.verge_off(&cfg).await;
         self.entry.set(None).await;
     }
 
