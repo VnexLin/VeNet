@@ -115,3 +115,32 @@ html.dark {
   --series-other: #6f7686;
   --grid: #262a33;
 }
+
+/* Dialog content is rendered outside this component's scope. */
+.dlg-desc {
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.dlg-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  padding-left: 24px;
+}
+.dlg-note {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.7;
+}
+.dlg-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.dlg-found {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  color: var(--text);
+}

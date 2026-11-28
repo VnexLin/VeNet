@@ -11,6 +11,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use venet_common::api::{OutboundRate, StatsSnapshot};
 
 use crate::config::RegisteredAdapter;
+use crate::netif::classify::{self, AdapterKind};
 use crate::netif::discover::AdapterInfo;
 
 /// Id of the pseudo-exit used when no registered adapter is available.
@@ -28,6 +29,8 @@ pub struct Counters {
 pub struct Outbound {
     pub id: String,
     pub name: String,
+    /// Picked automatically (no registered adapter available).
+    pub auto: bool,
     pub if_index: u32,
     pub ipv6_if_index: u32,
     pub v4: Ipv4Addr,
@@ -75,37 +78,60 @@ impl OutboundSet {
         map.entry(id.to_string()).or_default().clone()
     }
 
-    /// Rebuilds the exit list from the registrations bound to live interfaces.
-    pub fn update(&self, bound: &[(RegisteredAdapter, AdapterInfo)]) {
-        let next: Vec<Arc<Outbound>> = bound
+    fn make(&self, id: String, a: &AdapterInfo, auto: bool) -> Option<Arc<Outbound>> {
+        if !a.up {
+            return None;
+        }
+        let v4 = a.usable_ipv4().next()?;
+        let v6 = a.ipv6.iter().find_map(|x| match x.addr {
+            std::net::IpAddr::V6(v6) => Some(v6),
+            _ => None,
+        });
+        let dns_v4 = a
+            .dns
             .iter()
-            .filter(|(_, a)| a.up)
-            .filter_map(|(reg, a)| {
-                let v4 = a.usable_ipv4().next()?;
-                let v6 = a.ipv6.iter().find_map(|x| match x.addr {
-                    std::net::IpAddr::V6(v6) => Some(v6),
-                    _ => None,
-                });
-                let dns_v4 = a
-                    .dns
-                    .iter()
-                    .filter_map(|ip| match ip {
-                        std::net::IpAddr::V4(v4) if !v4.is_unspecified() => Some(*v4),
-                        _ => None,
-                    })
-                    .collect();
-                Some(Arc::new(Outbound {
-                    id: reg.id.clone(),
-                    name: a.name.clone(),
-                    if_index: a.if_index,
-                    ipv6_if_index: a.ipv6_if_index,
-                    v4,
-                    v6,
-                    dns_v4,
-                    counters: self.counters_for(&reg.id),
-                }))
+            .filter_map(|ip| match ip {
+                std::net::IpAddr::V4(v4) if !v4.is_unspecified() => Some(*v4),
+                _ => None,
             })
             .collect();
+        let counters = self.counters_for(&id);
+        Some(Arc::new(Outbound {
+            id,
+            name: a.name.clone(),
+            auto,
+            if_index: a.if_index,
+            ipv6_if_index: a.ipv6_if_index,
+            v4,
+            v6,
+            dns_v4,
+            counters,
+        }))
+    }
+
+    /// Rebuilds the exit list.
+    ///
+    /// Registered + enabled + connected adapters are used when there are any.
+    /// Otherwise (nothing registered, or all offline/disabled) every connected
+    /// physical WLAN / Ethernet adapter is used automatically, so traffic still
+    /// leaves through a real adapter instead of the system default route
+    /// (which may be a proxy TUN that hands it straight back).
+    pub fn update(&self, bound: &[(RegisteredAdapter, AdapterInfo)], all: &[AdapterInfo]) {
+        let mut next: Vec<Arc<Outbound>> = bound
+            .iter()
+            .filter(|(reg, _)| reg.enabled)
+            .filter_map(|(reg, a)| self.make(reg.id.clone(), a, false))
+            .collect();
+        if next.is_empty() {
+            next = all
+                .iter()
+                .filter(|a| {
+                    let v = classify::classify(a);
+                    v.recommended && matches!(v.kind, AdapterKind::Wlan | AdapterKind::Ethernet)
+                })
+                .filter_map(|a| self.make(format!("auto:{}", a.guid), a, true))
+                .collect();
+        }
 
         let mut cur = self.current.write().unwrap_or_else(|p| p.into_inner());
         let changed = cur.len() != next.len()
@@ -116,7 +142,7 @@ impl OutboundSet {
         if changed {
             let names: Vec<String> = next
                 .iter()
-                .map(|o| format!("{}({})", o.name, o.v4))
+                .map(|o| format!("{}({}{})", o.name, o.v4, if o.auto { "，自动" } else { "" }))
                 .collect();
             if names.is_empty() {
                 tracing::warn!("没有可用的出口网卡，新连接将走系统默认路由");

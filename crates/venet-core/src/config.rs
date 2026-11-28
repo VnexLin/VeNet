@@ -19,40 +19,110 @@ pub struct CoreConfig {
     pub pending_restores: Vec<MetricChange>,
     #[serde(default)]
     pub proxy: ProxyConfig,
+    /// "接管网络": when on, the SOCKS5 entry runs and Clash's `VeNet` group
+    /// is pointed at VeNet; when off, Clash goes back to DIRECT.
+    #[serde(default)]
+    pub takeover: bool,
+    #[serde(default)]
+    pub mode: TakeoverMode,
+    #[serde(default)]
+    pub clash: ClashConfig,
+    /// Original Windows proxy settings while VeNet's system proxy is active.
+    #[serde(default)]
+    pub sysproxy_backup: Option<crate::sysproxy::SysProxyBackup>,
+    /// Clash Verge script file that currently carries VeNet's block (for removal).
+    #[serde(default)]
+    pub verge_injected: Option<String>,
 }
 
-/// Local proxy entry point (SOCKS5). Off until the user turns it on.
+/// How "接管网络" gets traffic into VeNet.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeoverMode {
+    /// VeNet takes over by itself (system proxy now, its own TUN later).
+    #[default]
+    #[serde(alias = "auto", alias = "system_proxy")]
+    System,
+    /// Clash Verge Rev: VeNet injects a forwarding block into its global
+    /// extension script; Clash's DIRECT traffic is handed to VeNet.
+    #[serde(alias = "clash")]
+    ClashVerge,
+    /// Clash Mi (mihomo): linked through its controller; script applied by the user.
+    ClashMi,
+}
+
+/// Local SOCKS5 entry. Always bound to 127.0.0.1 (it has no authentication);
+/// only the port is configurable.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProxyConfig {
-    pub enabled: bool,
-    /// Loopback only: the entry has no authentication.
-    pub listen: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
 }
 
-pub const DEFAULT_PROXY_LISTEN: &str = "127.0.0.1:10810";
+pub const DEFAULT_PROXY_PORT: u16 = 10823;
+
+fn default_port() -> u16 {
+    DEFAULT_PROXY_PORT
+}
 
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            listen: DEFAULT_PROXY_LISTEN.to_string(),
+            port: DEFAULT_PROXY_PORT,
         }
     }
 }
 
 impl ProxyConfig {
-    pub fn validate(&self) -> anyhow::Result<std::net::SocketAddr> {
-        let addr: std::net::SocketAddr = self.listen.trim().parse().map_err(|_| {
-            anyhow::anyhow!("监听地址格式应为 IP:端口，例如 {DEFAULT_PROXY_LISTEN}")
-        })?;
-        if !addr.ip().is_loopback() {
-            anyhow::bail!("代理入口没有认证，只允许监听本机回环地址（127.0.0.1 或 ::1）");
+    pub fn listen_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
+        if self.port < 1024 {
+            anyhow::bail!("端口需在 1024–65535 之间");
         }
-        if addr.port() == 0 {
-            anyhow::bail!("端口不能为 0");
-        }
-        Ok(addr)
+        Ok(std::net::SocketAddr::from(([127, 0, 0, 1], self.port)))
     }
+}
+
+/// How the core reaches mihomo (Clash) to flip the `VeNet` group.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClashConfig {
+    /// Empty = find Clash Verge's named pipe automatically. Otherwise a
+    /// loopback `host:port` (external-controller) or a `\\.\pipe\...` path.
+    #[serde(default)]
+    pub controller: String,
+    #[serde(default)]
+    pub secret: String,
+    /// Select group the takeover switch flips.
+    #[serde(default = "default_group")]
+    pub group: String,
+    /// Member of `group` that leads to VeNet (a fallback group with DIRECT behind it).
+    #[serde(default = "default_target")]
+    pub target: String,
+}
+
+pub const DEFAULT_CLASH_GROUP: &str = "VeNet";
+pub const DEFAULT_CLASH_TARGET: &str = "VeNet-Auto";
+
+fn default_group() -> String {
+    DEFAULT_CLASH_GROUP.into()
+}
+
+fn default_target() -> String {
+    DEFAULT_CLASH_TARGET.into()
+}
+
+impl Default for ClashConfig {
+    fn default() -> Self {
+        Self {
+            controller: String::new(),
+            secret: String::new(),
+            group: default_group(),
+            target: default_target(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +139,9 @@ pub struct RegisteredAdapter {
     pub manage_metric: bool,
     pub target_metric: u32,
     pub registered_at_ms: u64,
+    /// Disabled registrations stay registered (metric kept) but carry no traffic.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Original values of every metric VeNet changed for this registration.
     #[serde(default)]
     pub metric_changes: Vec<MetricChange>,

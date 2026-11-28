@@ -12,8 +12,15 @@
 //! - `POST /adapters/register`        — `{guid, manage_metric, target_metric?}`
 //! - `POST /adapters/{id}/unregister` — unregister and restore metrics
 //! - `POST /adapters/probe`           — `{guid}`: TCP probe through that adapter
+//! - `POST /adapters/{id}/enable`     — `{enabled}`: use / stop using a registration
 //! - `GET /connections`               — live proxied connections
-//! - `GET /proxy`, `PUT /proxy`       — SOCKS5 entry status / `{enabled, listen}`
+//! - `GET /takeover`, `PUT /takeover` — "接管网络" status / `{enabled}`
+//! - `PUT /settings/port`             — `{port}` of the SOCKS5 entry (127.0.0.1)
+//! - `PUT /settings/clash`            — `{controller, secret?, group, target}`
+//! - `PUT /settings/mode`             — `{mode}`: system / clash_verge / clash_mi
+//! - `POST /clash/test`               — check the Clash (mihomo) controller
+//! - `GET /clash/script?dialer=`      — stand-alone link script (text)
+//! - `GET /takeover/preflight`        — conflicts to confirm before system mode
 //!
 //! Errors are `{"error": "..."}` with status 400 (request) or 500 (internal).
 
@@ -25,7 +32,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
@@ -38,8 +45,8 @@ use crate::conntrack::ConnView;
 use crate::dialer::{self, ProbeResult};
 use crate::logging;
 use crate::netif::discover;
-use crate::proxy::ProxyStatus;
 use crate::runtime::AppState;
+use crate::takeover::{ClashState, Preflight, TakeoverStatus};
 
 /// Error body for failed requests.
 struct ApiError(StatusCode, String);
@@ -110,23 +117,136 @@ async fn connections(State(state): State<Arc<AppState>>) -> Json<Vec<ConnView>> 
     Json(state.conns.list())
 }
 
-async fn proxy_get(State(state): State<Arc<AppState>>) -> Json<ProxyStatus> {
-    Json(state.proxy.status().await)
+async fn takeover_get(State(state): State<Arc<AppState>>) -> Json<TakeoverStatus> {
+    Json(state.takeover.status().await)
 }
 
-async fn proxy_put(
+#[derive(Deserialize)]
+struct TakeoverBody {
+    enabled: bool,
+}
+
+async fn takeover_put(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<ProxyConfig>,
-) -> Result<Json<ProxyStatus>, ApiError> {
-    let cfg = ProxyConfig {
-        enabled: body.enabled,
-        listen: body.listen.trim().to_string(),
-    };
-    cfg.validate().map_err(bad_request)?;
+    Json(body): Json<TakeoverBody>,
+) -> Result<Json<TakeoverStatus>, ApiError> {
     let m = state.adapters.clone();
-    let saved = cfg.clone();
-    blocking(move || m.set_proxy_config(saved)).await?;
-    Ok(Json(state.proxy.apply(&cfg).await))
+    blocking(move || m.update_config(|c| c.takeover = body.enabled)).await?;
+    tracing::info!("接管网络已{}", if body.enabled { "开启" } else { "关闭" });
+    Ok(Json(state.takeover.apply().await))
+}
+
+#[derive(Deserialize)]
+struct PortBody {
+    port: u16,
+}
+
+async fn port_put(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<PortBody>,
+) -> Result<Json<TakeoverStatus>, ApiError> {
+    let proxy = ProxyConfig { port: body.port };
+    proxy.listen_addr().map_err(bad_request)?;
+    let m = state.adapters.clone();
+    blocking(move || m.update_config(|c| c.proxy = proxy)).await?;
+    Ok(Json(state.takeover.apply().await))
+}
+
+#[derive(Deserialize)]
+struct ModeBody {
+    mode: crate::config::TakeoverMode,
+}
+
+async fn mode_put(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ModeBody>,
+) -> Result<Json<TakeoverStatus>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || m.update_config(|c| c.mode = body.mode)).await?;
+    Ok(Json(state.takeover.apply().await))
+}
+
+#[derive(Deserialize)]
+struct ClashBody {
+    controller: String,
+    /// `None` keeps the stored secret.
+    secret: Option<String>,
+    group: String,
+    target: String,
+}
+
+async fn clash_put(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ClashBody>,
+) -> Result<Json<TakeoverStatus>, ApiError> {
+    let controller = body.controller.trim().to_string();
+    if !controller.is_empty() {
+        crate::mihomo::resolve_endpoint(&controller, &[]).map_err(bad_request)?;
+    }
+    let group = body.group.trim().to_string();
+    let target = body.target.trim().to_string();
+    if group.is_empty() || target.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "策略组名称不能为空".into(),
+        ));
+    }
+    let m = state.adapters.clone();
+    blocking(move || {
+        m.update_config(|c| {
+            c.clash.controller = controller;
+            if let Some(s) = body.secret {
+                c.clash.secret = s.trim().to_string();
+            }
+            c.clash.group = group;
+            c.clash.target = target;
+        })
+    })
+    .await?;
+    Ok(Json(state.takeover.apply().await))
+}
+
+async fn clash_test(State(state): State<Arc<AppState>>) -> Json<ClashState> {
+    Json(state.takeover.test_clash().await)
+}
+
+async fn takeover_preflight(State(state): State<Arc<AppState>>) -> Json<Preflight> {
+    Json(state.takeover.preflight().await)
+}
+
+#[derive(Deserialize)]
+struct ScriptQuery {
+    #[serde(default)]
+    dialer: bool,
+}
+
+/// Stand-alone link script for the current port / group names.
+async fn clash_script_get(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ScriptQuery>,
+) -> String {
+    let cfg = state.adapters.config();
+    crate::clash_script::standalone(&crate::takeover::script_params(&cfg, q.dialer))
+}
+
+#[derive(Deserialize)]
+struct EnableBody {
+    enabled: bool,
+}
+
+async fn adapters_enable(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<EnableBody>,
+) -> Result<Json<ActionResult>, ApiError> {
+    let st = state.clone();
+    blocking(move || {
+        let r = st.adapters.set_enabled(&id, body.enabled)?;
+        st.refresh_outbounds_blocking()?;
+        Ok(r)
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -182,7 +302,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(adapters_unregister),
         )
         .route("/api/v1/connections", get(connections))
-        .route("/api/v1/proxy", get(proxy_get).put(proxy_put))
+        .route("/api/v1/adapters/{id}/enable", post(adapters_enable))
+        .route("/api/v1/takeover", get(takeover_get).put(takeover_put))
+        .route("/api/v1/settings/port", put(port_put))
+        .route("/api/v1/settings/clash", put(clash_put))
+        .route("/api/v1/settings/mode", put(mode_put))
+        .route("/api/v1/clash/test", post(clash_test))
+        .route("/api/v1/clash/script", get(clash_script_get))
+        .route("/api/v1/takeover/preflight", get(takeover_preflight))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         // CORS wraps auth, so preflight requests are answered without a token.
         .layer(cors)
@@ -260,6 +387,7 @@ async fn ws_session(mut socket: WebSocket, state: Arc<AppState>) {
     tracing::debug!("控制台 WebSocket 已连接");
     let mut logs = logging::hub().subscribe();
     let mut stats = state.stats.clone();
+    let mut shutdown = state.shutdown.clone();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -279,6 +407,11 @@ async fn ws_session(mut socket: WebSocket, state: Arc<AppState>) {
             _ = heartbeat.tick() => {
                 let ev = Event::Heartbeat { uptime_secs: state.started.elapsed().as_secs() };
                 if !send_event(&mut socket, &ev).await { break; }
+            }
+            // The only change ever sent is "shutting down".
+            _ = shutdown.changed() => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
             }
             changed = stats.changed() => {
                 if changed.is_err() { break; }

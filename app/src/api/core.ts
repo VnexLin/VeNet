@@ -8,7 +8,10 @@ import type {
   Health,
   LogEntry,
   ProbeResult,
-  ProxyStatus,
+  ClashState,
+  Preflight,
+  TakeoverMode,
+  TakeoverStatus,
 } from "./types";
 
 export class CoreClient {
@@ -69,12 +72,46 @@ export class CoreClient {
     return this.request("GET", "/api/v1/connections");
   }
 
-  proxy(): Promise<ProxyStatus> {
-    return this.request("GET", "/api/v1/proxy");
+  setAdapterEnabled(id: string, enabled: boolean): Promise<ActionResult> {
+    return this.request("POST", `/api/v1/adapters/${encodeURIComponent(id)}/enable`, { enabled }, 10000);
   }
 
-  setProxy(enabled: boolean, listen: string): Promise<ProxyStatus> {
-    return this.request("PUT", "/api/v1/proxy", { enabled, listen }, 8000);
+  takeover(): Promise<TakeoverStatus> {
+    return this.request("GET", "/api/v1/takeover");
+  }
+
+  setTakeover(enabled: boolean): Promise<TakeoverStatus> {
+    return this.request("PUT", "/api/v1/takeover", { enabled }, 15000);
+  }
+
+  setMode(mode: TakeoverMode): Promise<TakeoverStatus> {
+    return this.request("PUT", "/api/v1/settings/mode", { mode }, 15000);
+  }
+
+  setPort(port: number): Promise<TakeoverStatus> {
+    return this.request("PUT", "/api/v1/settings/port", { port }, 15000);
+  }
+
+  /** `secret: null` keeps the stored secret. */
+  setClash(controller: string, secret: string | null, group: string, target: string): Promise<TakeoverStatus> {
+    return this.request("PUT", "/api/v1/settings/clash", { controller, secret, group, target }, 15000);
+  }
+
+  preflight(): Promise<Preflight> {
+    return this.request("GET", "/api/v1/takeover/preflight", undefined, 8000);
+  }
+
+  async clashScript(dialer: boolean): Promise<string> {
+    const res = await fetch(`${this.endpoint.base_url}/api/v1/clash/script?dialer=${dialer}`, {
+      headers: { Authorization: `Bearer ${this.endpoint.token}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) throw new Error(`内核返回 HTTP ${res.status}`);
+    return res.text();
+  }
+
+  testClash(): Promise<ClashState> {
+    return this.request("POST", "/api/v1/clash/test", {}, 10000);
   }
 
   /** Opens the event stream. `onClose` fires once, whatever the reason. */

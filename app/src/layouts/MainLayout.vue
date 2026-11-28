@@ -3,10 +3,16 @@ import { onMounted } from "vue";
 import { RouterLink, RouterView } from "vue-router";
 import { ArrowLeftRight, LayoutDashboard, Network, ScrollText, Settings } from "@lucide/vue";
 import StatusDot from "@/components/StatusDot.vue";
+import TakeoverSwitch from "@/components/TakeoverSwitch.vue";
 import { useServiceStore } from "@/stores/service";
+import { useTakeoverStore } from "@/stores/takeover";
 
 const service = useServiceStore();
-onMounted(() => service.start());
+const takeover = useTakeoverStore();
+onMounted(() => {
+  service.start();
+  takeover.start();
+});
 
 const nav = [
   { to: "/overview", label: "概览", icon: LayoutDashboard },
@@ -29,6 +35,8 @@ const nav = [
         </svg>
         <span class="name">VeNet</span>
       </div>
+
+      <TakeoverSwitch />
 
       <nav class="nav">
         <RouterLink v-for="item in nav" :key="item.to" :to="item.to" class="nav-item" active-class="active">

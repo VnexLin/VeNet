@@ -3,7 +3,9 @@ import { computed } from "vue";
 import { NAlert, NButton, NRadioButton, NRadioGroup, NTag } from "naive-ui";
 import PageHeader from "@/components/PageHeader.vue";
 import StatusDot from "@/components/StatusDot.vue";
-import ProxySettings from "@/components/ProxySettings.vue";
+import TakeoverSettings from "@/components/settings/TakeoverSettings.vue";
+import AdapterSettings from "@/components/settings/AdapterSettings.vue";
+import ClashSettings from "@/components/settings/ClashSettings.vue";
 import { useServiceStore } from "@/stores/service";
 import { usePrefsStore } from "@/stores/prefs";
 import { useServiceActions } from "@/composables/useServiceActions";
@@ -47,6 +49,7 @@ const canStop = computed(() => service.state === "running");
 <template>
   <div>
     <PageHeader title="设置" />
+    <TakeoverSettings />
 
     <section class="card section">
       <div class="section-head">
@@ -97,13 +100,14 @@ const canStop = computed(() => service.state === "running");
           <NButton v-if="canStop" :disabled="busy" :loading="service.busy === 'stop'" @click="actions.stop()">停止</NButton>
           <NButton secondary :disabled="busy" :loading="service.busy === 'install'" @click="actions.install()">重新安装</NButton>
           <NButton type="error" ghost :disabled="busy" :loading="service.busy === 'uninstall'" @click="actions.uninstall()">
-            卸载服务
+            删除服务
           </NButton>
         </template>
       </div>
     </section>
 
-    <ProxySettings />
+    <AdapterSettings />
+    <ClashSettings />
 
     <section class="card section">
       <div class="section-head">

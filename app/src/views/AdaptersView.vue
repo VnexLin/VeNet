@@ -1,35 +1,22 @@
 <script setup lang="ts">
-import { computed, h, ref } from "vue";
-import {
-  NAlert,
-  NButton,
-  NCheckbox,
-  NCollapse,
-  NCollapseItem,
-  NInputNumber,
-  NSpace,
-  NTag,
-  useDialog,
-  useMessage,
-} from "naive-ui";
-import { FileCode2, Network, RefreshCw, Route } from "@lucide/vue";
+import { computed } from "vue";
+import { NAlert, NButton, NCollapse, NCollapseItem, NSwitch, NTag } from "naive-ui";
+import { Network, RefreshCw, Route } from "@lucide/vue";
 import PageHeader from "@/components/PageHeader.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import ServiceCallout from "@/components/ServiceCallout.vue";
 import ProbeBadge from "@/components/ProbeBadge.vue";
-import MihomoDrawer from "@/components/MihomoDrawer.vue";
 import { useServiceStore } from "@/stores/service";
 import { useAdaptersPolling } from "@/stores/adapters";
-import type { ActionResult, AdapterEntry, RegisteredEntry } from "@/api/types";
+import { useAdapterActions } from "@/composables/useAdapterActions";
 import { KIND_ICON, KIND_LABEL, formatMetric, formatSpeed } from "@/utils/adapters";
-import { errorMessage } from "@/utils/format";
 
 const service = useServiceStore();
 const store = useAdaptersPolling();
-const dialog = useDialog();
-const message = useMessage();
-const showMihomo = ref(false);
-const busyId = ref<string | null>(null);
+const actions = useAdapterActions();
+const busyId = actions.busyId;
+const openRegister = actions.register;
+const openUnregister = actions.unregister;
 
 const view = computed(() => store.view);
 const candidates = computed(() => view.value?.adapters.filter((a) => !a.registered_id && !a.block_reason) ?? []);
@@ -45,109 +32,14 @@ const defaultRoute = computed(() => {
 function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
   return a.ipv4.filter((x) => !x.addr.startsWith("169.254.")).map((x) => `${x.addr}/${x.prefix}`).join("、") || "—";
 }
-
-function report(r: ActionResult) {
-  const detail = r.details.length ? `：${r.details.join("；")}` : "";
-  message.success(`${r.message}${detail}`, { duration: 6000 });
-}
-
-async function guarded(id: string, fn: () => Promise<ActionResult>) {
-  busyId.value = id;
-  try {
-    report(await fn());
-  } catch (e) {
-    message.error(errorMessage(e), { duration: 8000, closable: true });
-  } finally {
-    busyId.value = null;
-  }
-}
-
-function openRegister(a: AdapterEntry) {
-  const canMetric = !!view.value?.can_change_metric;
-  const manage = ref(canMetric && a.kind === "usb_tether");
-  const target = ref(500);
-  dialog.create({
-    title: `注册 ${a.name}`,
-    style: "width: 480px",
-    content: () =>
-      h(NSpace, { vertical: true, size: 12 }, () => [
-        h("div", { class: "dlg-desc" }, a.description),
-        !a.recommended &&
-          h(NAlert, { type: "warning", bordered: false, title: "这张网卡当前不满足推荐条件" }, () => a.reasons.join("；")),
-        h(
-          NCheckbox,
-          {
-            checked: manage.value,
-            disabled: !canMetric,
-            "onUpdate:checked": (v: boolean) => (manage.value = v),
-          },
-          () => "调高跃点数，让系统默认路由继续走其他网卡",
-        ),
-        manage.value &&
-          h("div", { class: "dlg-row" }, [
-            h("span", "跃点数"),
-            h(NInputNumber, {
-              value: target.value,
-              min: 1,
-              max: 9999,
-              size: "small",
-              style: "width: 120px",
-              "onUpdate:value": (v: number | null) => (target.value = v ?? 500),
-            }),
-            h("span", { class: "muted" }, `当前 ${formatMetric(a.metric_v4)}`),
-          ]),
-        h(
-          "div",
-          { class: "dlg-note" },
-          canMetric
-            ? "手机 USB 共享插上后，Windows 常会把默认路由切到它，导致整机走手机流量。调高跃点数可以避免；取消注册或卸载服务时会恢复原值。"
-            : "当前内核没有管理员权限（控制台调试模式），只能注册，不能调整跃点数。",
-        ),
-      ]),
-    positiveText: "注册",
-    negativeText: "取消",
-    onPositiveClick: () => {
-      void guarded(a.guid, () => store.register(a.guid, manage.value, target.value));
-    },
-  });
-}
-
-function openUnregister(r: RegisteredEntry) {
-  const changes = r.metric_changes;
-  dialog.warning({
-    title: `取消注册 ${r.display_name}`,
-    content: () =>
-      h("div", { class: "dlg-note" }, [
-        h("div", "这张网卡将不再参与并线。"),
-        changes.length
-          ? h(
-              "ul",
-              { class: "dlg-list" },
-              changes.map((c) =>
-                h("li", `${c.name} ${c.family === "v4" ? "IPv4" : "IPv6"} 跃点数恢复为 ${formatMetric(c.original)}`),
-              ),
-            )
-          : h("div", { class: "muted" }, "VeNet 没有修改过它的跃点数。"),
-      ]),
-    positiveText: "取消注册",
-    negativeText: "返回",
-    onPositiveClick: () => {
-      void guarded(r.id, () => store.unregister(r.id));
-    },
-  });
-}
 </script>
 
 <template>
   <div>
-    <PageHeader title="网卡" description="选择参与并线的物理网卡。注册和取消注册都需要你手动确认；取消注册时会恢复原来的跃点数。">
+    <PageHeader title="网卡" description="选择参与并线的物理网卡。注册和取消注册都需要你手动确认；删除注册时会恢复原来的跃点数。">
       <NButton size="small" quaternary :disabled="!service.connected" :loading="store.loading" @click="store.refresh()">
         <template #icon><RefreshCw :size="14" /></template>
         刷新
-      </NButton>
-      <NButton size="small" secondary :disabled="!view?.registered.length" @click="showMihomo = true">
-        <template #icon><FileCode2 :size="14" /></template>
-        生成 Mihomo 配置
       </NButton>
     </PageHeader>
     <ServiceCallout />
@@ -187,7 +79,7 @@ function openUnregister(r: RegisteredEntry) {
       <!-- Registered -->
       <h2 class="section-title">已注册 <span class="count">{{ view.registered.length }}</span></h2>
       <div v-if="view.registered.length" class="grid">
-        <div v-for="r in view.registered" :key="r.id" class="card item" :class="{ offline: !r.current?.up }">
+        <div v-for="r in view.registered" :key="r.id" class="card item" :class="{ offline: !r.current?.up || !r.enabled }">
           <div class="item-head">
             <div class="kind-icon"><component :is="KIND_ICON[r.kind]" :size="18" :stroke-width="1.8" /></div>
             <div class="title-block">
@@ -219,8 +111,17 @@ function openUnregister(r: RegisteredEntry) {
             </dd>
           </dl>
           <div class="actions">
-            <NButton size="small" quaternary type="error" :loading="busyId === r.id" @click="openUnregister(r)">
-              取消注册
+            <label class="enable">
+              <NSwitch
+                size="small"
+                :value="r.enabled"
+                :loading="busyId === r.id"
+                @update:value="(v: boolean) => actions.setEnabled(r, v)"
+              />
+              {{ r.enabled ? "已启用" : "已停用" }}
+            </label>
+            <NButton size="small" quaternary type="error" :disabled="busyId === r.id" @click="openUnregister(r)">
+              删除
             </NButton>
           </div>
         </div>
@@ -289,7 +190,6 @@ function openUnregister(r: RegisteredEntry) {
       </NCollapse>
     </template>
 
-    <MihomoDrawer v-model:show="showMihomo" :registered="view?.registered ?? []" />
   </div>
 </template>
 
@@ -398,8 +298,17 @@ dd {
   font-size: 12px;
   color: var(--warn);
 }
+.enable {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
 .actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   margin-top: auto;
   padding-top: 10px;
@@ -431,26 +340,3 @@ dd {
 }
 </style>
 
-<style>
-/* Dialog content is rendered outside this component's scope. */
-.dlg-desc {
-  font-size: 12.5px;
-  color: var(--text-3);
-}
-.dlg-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-  padding-left: 24px;
-}
-.dlg-note {
-  font-size: 12.5px;
-  color: var(--text-2);
-  line-height: 1.7;
-}
-.dlg-list {
-  margin: 8px 0 0;
-  padding-left: 18px;
-}
-</style>

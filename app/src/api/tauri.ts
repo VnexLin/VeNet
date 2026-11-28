@@ -45,3 +45,5 @@ export const controlEndpoint = (): Promise<ControlEndpoint> => {
   const dev = devEndpoint();
   return dev ? Promise.resolve(dev) : call<ControlEndpoint>("control_endpoint");
 };
+/** Makes running programs re-read the Windows proxy settings (no-op outside the app). */
+export const refreshSystemProxy = (): Promise<void> => (inTauri ? call<void>("refresh_system_proxy") : Promise.resolve());

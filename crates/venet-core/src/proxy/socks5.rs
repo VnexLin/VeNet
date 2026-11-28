@@ -1,5 +1,5 @@
-//! SOCKS5 (RFC 1928) server side: no authentication, CONNECT only.
-//! UDP ASSOCIATE and BIND are answered with "command not supported" (M1).
+//! SOCKS5 (RFC 1928) server side: no authentication, CONNECT and UDP ASSOCIATE.
+//! BIND is answered with "command not supported".
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -23,7 +23,7 @@ pub enum HandshakeError {
     Version(u8),
     #[error("客户端不支持无认证方式")]
     NoAcceptableMethod,
-    #[error("不支持的命令 {0}（目前只支持 CONNECT）")]
+    #[error("不支持的命令 {0}（只支持 CONNECT 和 UDP ASSOCIATE）")]
     Command(u8),
     #[error("不支持的地址类型 {0}")]
     AddressType(u8),
@@ -33,9 +33,16 @@ pub enum HandshakeError {
     Io(#[from] std::io::Error),
 }
 
-/// Method negotiation + request. Returns the CONNECT target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Connect,
+    UdpAssociate,
+}
+
+/// Method negotiation + request. Returns the command and its address
+/// (for UDP ASSOCIATE: where the client says it will send from, often 0.0.0.0:0).
 /// On protocol errors the appropriate reply has already been sent.
-pub async fn handshake(s: &mut TcpStream) -> Result<Target, HandshakeError> {
+pub async fn handshake(s: &mut TcpStream) -> Result<(Command, Target), HandshakeError> {
     let mut head = [0u8; 2];
     s.read_exact(&mut head).await?;
     if head[0] != 5 {
@@ -92,11 +99,15 @@ pub async fn handshake(s: &mut TcpStream) -> Result<Target, HandshakeError> {
             return Err(HandshakeError::AddressType(other));
         }
     };
-    if req[1] != 0x01 {
-        reply(s, REP_COMMAND_NOT_SUPPORTED, None).await?;
-        return Err(HandshakeError::Command(req[1]));
-    }
-    Ok(target)
+    let cmd = match req[1] {
+        0x01 => Command::Connect,
+        0x03 => Command::UdpAssociate,
+        other => {
+            reply(s, REP_COMMAND_NOT_SUPPORTED, None).await?;
+            return Err(HandshakeError::Command(other));
+        }
+    };
+    Ok((cmd, target))
 }
 
 /// Sends a reply with the bound address (0.0.0.0:0 when unknown).
@@ -126,5 +137,101 @@ pub fn rep_for(e: &std::io::Error) -> u8 {
         HostUnreachable => REP_HOST_UNREACHABLE,
         NetworkUnreachable => REP_NETWORK_UNREACHABLE,
         _ => REP_GENERAL_FAILURE,
+    }
+}
+
+/// Parses a SOCKS5 UDP request header. Returns (target, payload offset).
+/// Fragmented datagrams (FRAG != 0) are not supported and yield `None`.
+pub fn parse_udp_header(buf: &[u8]) -> Option<(Target, usize)> {
+    if buf.len() < 4 || buf[2] != 0 {
+        return None;
+    }
+    let (target, off) = match buf[3] {
+        0x01 => {
+            let b = buf.get(4..10)?;
+            (
+                Target::Ip(SocketAddr::new(
+                    Ipv4Addr::new(b[0], b[1], b[2], b[3]).into(),
+                    u16::from_be_bytes([b[4], b[5]]),
+                )),
+                10,
+            )
+        }
+        0x04 => {
+            let b = buf.get(4..22)?;
+            let mut ip = [0u8; 16];
+            ip.copy_from_slice(&b[..16]);
+            (
+                Target::Ip(SocketAddr::new(
+                    Ipv6Addr::from(ip).into(),
+                    u16::from_be_bytes([b[16], b[17]]),
+                )),
+                22,
+            )
+        }
+        0x03 => {
+            let len = *buf.get(4)? as usize;
+            let name = buf.get(5..5 + len)?;
+            let p = buf.get(5 + len..7 + len)?;
+            let host = std::str::from_utf8(name).ok()?.to_string();
+            let port = u16::from_be_bytes([p[0], p[1]]);
+            let t = match host.parse::<std::net::IpAddr>() {
+                Ok(ip) => Target::Ip(SocketAddr::new(ip, port)),
+                Err(_) => Target::Domain(host, port),
+            };
+            (t, 7 + len)
+        }
+        _ => return None,
+    };
+    Some((target, off))
+}
+
+/// Builds the SOCKS5 UDP header for a datagram coming back from `from`.
+pub fn udp_header(from: SocketAddr) -> Vec<u8> {
+    let mut out = vec![0, 0, 0];
+    match from {
+        SocketAddr::V4(a) => {
+            out.push(0x01);
+            out.extend_from_slice(&a.ip().octets());
+            out.extend_from_slice(&a.port().to_be_bytes());
+        }
+        SocketAddr::V6(a) => {
+            out.push(0x04);
+            out.extend_from_slice(&a.ip().octets());
+            out.extend_from_slice(&a.port().to_be_bytes());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_header_roundtrip() {
+        let from: SocketAddr = "1.2.3.4:53".parse().unwrap();
+        let mut pkt = udp_header(from);
+        pkt.extend_from_slice(b"hi");
+        let (t, off) = parse_udp_header(&pkt).unwrap();
+        assert!(matches!(t, Target::Ip(a) if a == from));
+        assert_eq!(&pkt[off..], b"hi");
+
+        let mut dom = vec![0, 0, 0, 3, 11];
+        dom.extend_from_slice(b"example.com");
+        dom.extend_from_slice(&443u16.to_be_bytes());
+        dom.push(7);
+        let (t, off) = parse_udp_header(&dom).unwrap();
+        assert!(matches!(t, Target::Domain(ref h, 443) if h == "example.com"));
+        assert_eq!(&dom[off..], &[7]);
+
+        assert!(
+            parse_udp_header(&[0, 0, 1, 1, 0, 0, 0, 0, 0, 0]).is_none(),
+            "fragment"
+        );
+        assert!(
+            parse_udp_header(&[0, 0, 0, 3, 50, b'a']).is_none(),
+            "truncated"
+        );
     }
 }

@@ -4,7 +4,8 @@
 //! - reports the service state (SCM query, no admin needed),
 //! - starts/stops the service (allowed for the installing user),
 //! - installs/uninstalls the service by launching `venet-core.exe` through UAC,
-//! - hands the control-API address and token to the WebView.
+//! - hands the control-API address and token to the WebView,
+//! - broadcasts WinINet "settings changed" after the core edits the system proxy.
 
 use std::path::PathBuf;
 
@@ -153,6 +154,22 @@ fn control_endpoint() -> Result<ControlEndpoint, String> {
     })
 }
 
+/// Tells WinINet in this user session that proxy settings changed, so running
+/// programs re-read them right away (the core edits the registry as SYSTEM).
+#[tauri::command]
+fn refresh_system_proxy() -> Result<(), String> {
+    use windows::Win32::Networking::WinInet::{
+        INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
+    };
+    unsafe {
+        InternetSetOptionW(None, INTERNET_OPTION_SETTINGS_CHANGED, None, 0)
+            .map_err(|e| format!("通知代理设置变更失败：{e}"))?;
+        InternetSetOptionW(None, INTERNET_OPTION_REFRESH, None, 0)
+            .map_err(|e| format!("刷新代理设置失败：{e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -162,7 +179,8 @@ pub fn run() {
             service_stop,
             service_install,
             service_uninstall,
-            control_endpoint
+            control_endpoint,
+            refresh_system_proxy
         ])
         .run(tauri::generate_context!())
         .expect("failed to run VeNet");

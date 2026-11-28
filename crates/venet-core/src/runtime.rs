@@ -16,6 +16,7 @@ use crate::conntrack::ConnTable;
 use crate::dns::Resolver;
 use crate::outbound::OutboundSet;
 use crate::proxy::{ProxyController, ProxyCtx};
+use crate::takeover::Takeover;
 use crate::{api, logging};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,20 +43,26 @@ pub struct AppState {
     pub adapters: Arc<AdapterManager>,
     pub outbounds: Arc<OutboundSet>,
     pub conns: Arc<ConnTable>,
-    pub proxy: ProxyController,
+    pub takeover: Takeover,
     pub stats: watch::Receiver<StatsSnapshot>,
+    /// Becomes true when the core is shutting down (WebSocket sessions end on it).
+    pub shutdown: watch::Receiver<bool>,
 }
 
 impl AppState {
     /// Re-scans adapters and rebuilds the exit list (blocking Win32 work).
     pub fn refresh_outbounds_blocking(&self) -> anyhow::Result<()> {
         let adapters = self.adapters.reconcile()?;
-        self.outbounds.update(&self.adapters.bound(&adapters));
+        self.outbounds
+            .update(&self.adapters.bound(&adapters), &adapters);
         Ok(())
     }
 }
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
+const TAKEOVER_INTERVAL: Duration = Duration::from_secs(10);
+/// Upper bound for draining HTTP connections on shutdown.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// 32 random bytes as 64 lowercase hex chars.
 pub fn generate_token() -> anyhow::Result<String> {
@@ -98,12 +105,13 @@ pub async fn serve(
     let adapters = Arc::new(AdapterManager::load()?);
     let outbounds = Arc::new(OutboundSet::new());
     let conns = Arc::new(ConnTable::new());
-    let proxy = ProxyController::new(Arc::new(ProxyCtx {
+    let entry = Arc::new(ProxyController::new(Arc::new(ProxyCtx {
         outbounds: outbounds.clone(),
         resolver: Resolver::new(),
         conns: conns.clone(),
-    }));
+    })));
     let (stats_tx, stats_rx) = watch::channel(StatsSnapshot::default());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let state = Arc::new(AppState {
         started: Instant::now(),
         mode,
@@ -112,8 +120,9 @@ pub async fn serve(
         adapters: adapters.clone(),
         outbounds: outbounds.clone(),
         conns,
-        proxy,
+        takeover: Takeover::new(adapters.clone(), entry),
         stats: stats_rx,
+        shutdown: shutdown_rx,
     });
 
     // Initial exit list before the proxy accepts connections.
@@ -125,7 +134,25 @@ pub async fn serve(
             tracing::warn!("初次扫描网卡失败：{e:#}");
         }
     }
-    state.proxy.apply(&adapters.proxy_config()).await;
+    let initial = state.takeover.apply().await;
+    tracing::info!(
+        "接管网络：{}",
+        if initial.enabled { "开启" } else { "关闭" }
+    );
+
+    // Keep the takeover state applied (Clash reloads reset select groups).
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(TAKEOVER_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                st.takeover.apply().await;
+            }
+        });
+    }
 
     // Re-identify re-plugged adapters, keep metrics applied, retry pending
     // restores and rebuild the exit list. Polling for now; NotifyIpInterfaceChange arrives in M2.
@@ -165,11 +192,23 @@ pub async fn serve(
         data_dir = %paths::data_dir().display(),
         "VeNet 内核已启动"
     );
-    let app = api::router(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .context("控制接口异常退出")?;
+    let app = api::router(state.clone());
+    let (fired_tx, mut fired_rx) = watch::channel(false);
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown.await;
+        let _ = fired_tx.send(true);
+        // Ends WebSocket sessions so graceful shutdown can finish.
+        let _ = shutdown_tx.send(true);
+    });
+    let server = tokio::spawn(async move { server.await });
+    let _ = fired_rx.wait_for(|v| *v).await;
+    // Give Clash its DIRECT path back before anything else stops.
+    state.takeover.release().await;
+    match tokio::time::timeout(SHUTDOWN_GRACE, server).await {
+        Ok(Ok(Err(e))) => return Err(anyhow::Error::from(e).context("控制接口异常退出")),
+        Err(_) => tracing::warn!("部分控制连接未能及时关闭，强制退出"),
+        _ => {}
+    }
     tracing::info!("VeNet 内核已停止");
     Ok(())
 }

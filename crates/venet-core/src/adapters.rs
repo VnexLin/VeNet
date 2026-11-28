@@ -204,14 +204,35 @@ impl AdapterManager {
             .collect()
     }
 
-    pub fn proxy_config(&self) -> crate::config::ProxyConfig {
-        self.lock().proxy.clone()
+    pub fn config(&self) -> CoreConfig {
+        self.lock().clone()
     }
 
-    pub fn set_proxy_config(&self, proxy: crate::config::ProxyConfig) -> anyhow::Result<()> {
+    /// Applies `f` to the config and saves it.
+    pub fn update_config(&self, f: impl FnOnce(&mut CoreConfig)) -> anyhow::Result<CoreConfig> {
         let mut cfg = self.lock();
-        cfg.proxy = proxy;
-        self.save(&cfg)
+        f(&mut cfg);
+        self.save(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Enables or disables a registration (it stays registered either way).
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> anyhow::Result<ActionResult> {
+        let mut cfg = self.lock();
+        let reg = cfg
+            .adapters
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| anyhow!("找不到注册项 {id}"))?;
+        reg.enabled = enabled;
+        let name = reg.display_name.clone();
+        self.save(&cfg)?;
+        tracing::info!(name = %name, enabled, "已{}网卡", if enabled { "启用" } else { "停用" });
+        Ok(ActionResult {
+            ok: true,
+            message: format!("已{} {name}", if enabled { "启用" } else { "停用" }),
+            details: Vec::new(),
+        })
     }
 
     /// Re-identifies registrations, applies pending metric changes and retries
@@ -404,6 +425,7 @@ impl AdapterManager {
             manage_metric,
             target_metric,
             registered_at_ms: now_ms(),
+            enabled: true,
             metric_changes: Vec::new(),
         };
         let mut details = Vec::new();
@@ -489,12 +511,35 @@ pub fn release_all_for_uninstall() -> anyhow::Result<Vec<String>> {
         .chain(cfg.pending_restores.iter().cloned())
         .collect();
     let count = cfg.adapters.len();
+    let mut lines = Vec::new();
+
+    // System proxy left behind by a core that did not shut down cleanly.
+    if let Some(b) = cfg.sysproxy_backup.take() {
+        match crate::sysproxy::is_ours(&b) {
+            Ok(true) => match crate::sysproxy::restore(&b) {
+                Ok(()) => lines.push("已恢复原来的系统代理设置".to_string()),
+                Err(e) => lines.push(format!("恢复系统代理失败：{e:#}")),
+            },
+            Ok(false) => lines.push("系统代理已被其他程序修改，未改动".to_string()),
+            Err(e) => lines.push(format!("读取系统代理设置失败：{e:#}")),
+        }
+    }
+    cfg.takeover = false;
+    // Clash Verge script block injected by VeNet.
+    if let Some(path) = cfg.verge_injected.take() {
+        match crate::clash_script::verge_remove(std::path::Path::new(&path)) {
+            Ok(true) => lines.push("已从 Clash Verge 全局扩展脚本移除 VeNet 联动".to_string()),
+            Ok(false) => {}
+            Err(e) => lines.push(format!("移除 Clash Verge 联动失败：{e:#}")),
+        }
+    }
+
     if count == 0 && changes.is_empty() {
-        return Ok(Vec::new());
+        cfg.save(&path)?;
+        return Ok(lines);
     }
 
     let adapters = discover::list().context("枚举网卡失败")?;
-    let mut lines = Vec::new();
     let mut unrestored = Vec::new();
     for c in changes {
         match restore_change(&c, &adapters) {

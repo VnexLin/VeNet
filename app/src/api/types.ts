@@ -91,11 +91,64 @@ export interface ConnView {
   down: number;
 }
 
-export interface ProxyStatus {
-  enabled: boolean;
-  listen: string;
+export type TakeoverMode = "system" | "clash_verge" | "clash_mi";
+export type Effective = "off" | "clash" | "system_proxy" | "blocked";
+
+export interface EntryStatus {
+  listen: string | null;
   running: boolean;
   error: string | null;
+}
+
+export interface ClashState {
+  connected: boolean;
+  endpoint: string | null;
+  version: string | null;
+  group_exists: boolean;
+  current: string | null;
+  error: string | null;
+  checked_ms: number;
+}
+
+export interface SysProxyState {
+  active: boolean;
+  server: string | null;
+  overridden: boolean;
+  error: string | null;
+}
+
+export interface VergeState {
+  installed: boolean;
+  script_path: string | null;
+  injected: boolean;
+  error: string | null;
+}
+
+export interface Preflight {
+  other_proxy: string | null;
+  tun_default_route: string | null;
+  clash_running: boolean;
+  error: string | null;
+}
+
+export interface ClashSettings {
+  controller: string;
+  has_secret: boolean;
+  group: string;
+  target: string;
+}
+
+export interface TakeoverStatus {
+  enabled: boolean;
+  mode: TakeoverMode;
+  effective: Effective;
+  problem: string | null;
+  port: number;
+  entry: EntryStatus;
+  clash: ClashState;
+  sysproxy: SysProxyState;
+  verge: VergeState | null;
+  clash_settings: ClashSettings;
 }
 
 // ---- adapters (crates/venet-core/src/adapters.rs, netif/*) ----
@@ -166,6 +219,7 @@ export interface RegisteredEntry {
   manage_metric: boolean;
   target_metric: number;
   registered_at_ms: number;
+  enabled: boolean;
   metric_changes: MetricChange[];
   current: BoundInterface | null;
 }

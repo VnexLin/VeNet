@@ -53,13 +53,13 @@ export function useServiceActions() {
   function uninstall() {
     const purge = ref(false);
     dialog.warning({
-      title: "卸载内核服务",
+      title: "删除内核服务",
       content: () =>
         h(NSpace, { vertical: true, size: 12 }, () => [
           h(
             "div",
             { style: "line-height:1.7" },
-            "将停止并删除 VeNetCore 服务。之后网卡管理和并线功能将不可用，直到重新安装。需要管理员授权。",
+            "将停止并删除 VeNetCore 服务：先关闭接管、恢复原来的系统代理，删除所有网卡注册并恢复跃点数。之后需要重新安装才能使用。需要管理员授权。",
           ),
           h(
             NCheckbox,
@@ -67,7 +67,7 @@ export function useServiceActions() {
             () => "同时删除配置、令牌和日志（%ProgramData%\\VeNet）",
           ),
         ]),
-      positiveText: "卸载",
+      positiveText: "删除",
       negativeText: "取消",
       onPositiveClick: () => {
         void guarded(() => service.uninstall(purge.value));

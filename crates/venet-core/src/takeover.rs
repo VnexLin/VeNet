@@ -1,0 +1,578 @@
+//! "接管网络" switch: gets traffic into VeNet's mixed port (127.0.0.1:<port>).
+//!
+//! Modes (config `mode`, chosen next to the switch):
+//! - `system`: VeNet takes over by itself. For now the logged-in user's
+//!   Windows system proxy is pointed at VeNet (original settings saved and
+//!   restored byte-exactly); VeNet's own TUN comes later.
+//! - `clash_verge`: Clash Verge Rev is the upstream TUN. VeNet injects its
+//!   forwarding block into Clash Verge's global extension script, and flips
+//!   the `VeNet` select group through Clash's controller (named pipe), so
+//!   the traffic Clash would send DIRECT is handed to VeNet.
+//! - `clash_mi`: same linkage through Clash Mi's controller; the script is
+//!   applied by the user (no automatic injection yet).
+//!
+//! Off: the group goes back to DIRECT, the system proxy is restored, the
+//! entry stops; the service keeps running for management. The injected
+//! block stays while the mode is `clash_verge` (harmless: the group is on
+//! DIRECT) and is removed when another mode is chosen or the service is
+//! deleted.
+//!
+//! The state lives in config.json and is re-applied every few seconds (Clash
+//! reloads reset select groups). On service shutdown everything is released
+//! and the next start resumes from config. If the core dies without that,
+//! Clash's `VeNet-Auto` fallback group falls back to DIRECT on its own, and
+//! the system proxy backup in config.json is restored on next start or on
+//! uninstall.
+
+use std::sync::Arc;
+
+use serde::Serialize;
+
+use crate::adapters::AdapterManager;
+use crate::clash_script::{self, ScriptParams, VergeState};
+use crate::config::{ClashConfig, CoreConfig, TakeoverMode};
+use crate::conntrack::now_ms;
+use crate::mihomo::{self, ClashProbe};
+use crate::netif::{classify, discover};
+use crate::proxy::{EntryStatus, ProxyController};
+use crate::sysproxy;
+
+pub const DIRECT: &str = "DIRECT";
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ClashState {
+    /// Clash's controller answered.
+    pub connected: bool,
+    pub endpoint: Option<String>,
+    pub version: Option<String>,
+    pub group_exists: bool,
+    pub current: Option<String>,
+    pub error: Option<String>,
+    pub checked_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SysProxyState {
+    /// VeNet's proxy is currently set for the user.
+    pub active: bool,
+    pub server: Option<String>,
+    /// Someone else changed the proxy while VeNet's was active; VeNet left it alone.
+    pub overridden: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Effective {
+    Off,
+    /// Clash hands its DIRECT traffic to VeNet.
+    Clash,
+    /// Windows system proxy points at VeNet.
+    SystemProxy,
+    /// Takeover is on but cannot take effect (see `problem`).
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClashSettingsView {
+    pub controller: String,
+    pub has_secret: bool,
+    pub group: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TakeoverStatus {
+    pub enabled: bool,
+    pub mode: TakeoverMode,
+    pub effective: Effective,
+    /// Why the takeover is not fully in effect, in plain words.
+    pub problem: Option<String>,
+    pub port: u16,
+    pub entry: EntryStatus,
+    pub clash: ClashState,
+    pub sysproxy: SysProxyState,
+    /// Clash Verge injection state (mode `clash_verge` only).
+    pub verge: Option<VergeState>,
+    pub clash_settings: ClashSettingsView,
+}
+
+/// Conflicts to show before enabling system mode.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Preflight {
+    /// Another program's system proxy (server or PAC) currently enabled.
+    pub other_proxy: Option<String>,
+    /// The system default exit is a virtual adapter (TUN / VPN).
+    pub tun_default_route: Option<String>,
+    /// A running Clash (mihomo) controller was found.
+    pub clash_running: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+struct Runtime {
+    effective: Option<Effective>,
+    problem: Option<String>,
+    clash: ClashState,
+    sysproxy: SysProxyState,
+    verge: Option<VergeState>,
+}
+
+pub struct Takeover {
+    adapters: Arc<AdapterManager>,
+    entry: Arc<ProxyController>,
+    rt: tokio::sync::Mutex<Runtime>,
+    /// Serialises apply/release so two ticks never race on Clash, files or the registry.
+    gate: tokio::sync::Mutex<()>,
+}
+
+fn pipes_for(mode: TakeoverMode) -> &'static [&'static str] {
+    match mode {
+        TakeoverMode::ClashMi => mihomo::CLASH_MI_PIPES,
+        _ => mihomo::VERGE_PIPES,
+    }
+}
+
+async fn probe_clash(
+    cfg: &ClashConfig,
+    prefixes: &[&str],
+) -> (ClashState, Option<mihomo::Client>, Vec<String>) {
+    let mut st = ClashState {
+        checked_ms: now_ms(),
+        ..Default::default()
+    };
+    let client = match mihomo::Client::new(cfg, prefixes) {
+        Ok(c) => c,
+        Err(e) => {
+            st.error = Some(format!("{e:#}"));
+            return (st, None, Vec::new());
+        }
+    };
+    match client.probe().await {
+        Ok(ClashProbe {
+            endpoint,
+            version,
+            group_exists,
+            group_members,
+            current,
+        }) => {
+            st.connected = true;
+            st.endpoint = Some(endpoint);
+            st.version = version;
+            st.group_exists = group_exists;
+            st.current = current;
+            (st, Some(client), group_members)
+        }
+        Err(e) => {
+            st.error = Some(format!("{e:#}"));
+            (st, None, Vec::new())
+        }
+    }
+}
+
+pub fn script_params(cfg: &CoreConfig, dialer_proxy: bool) -> ScriptParams<'_> {
+    ScriptParams {
+        port: cfg.proxy.port,
+        group: &cfg.clash.group,
+        target: &cfg.clash.target,
+        dialer_proxy,
+    }
+}
+
+impl Takeover {
+    pub fn new(adapters: Arc<AdapterManager>, entry: Arc<ProxyController>) -> Self {
+        Self {
+            adapters,
+            entry,
+            rt: tokio::sync::Mutex::new(Runtime::default()),
+            gate: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Selects `want` in the group when it differs. Errors go into `st.error`.
+    async fn select(
+        client: &mihomo::Client,
+        cfg: &ClashConfig,
+        members: &[String],
+        st: &mut ClashState,
+        want: &str,
+    ) {
+        if !st.group_exists {
+            return;
+        }
+        if !members.iter().any(|m| m == want) {
+            st.error = Some(format!(
+                "策略组 {} 里没有 {want}，请重新应用联动脚本",
+                cfg.group
+            ));
+            return;
+        }
+        if st.current.as_deref() == Some(want) {
+            return;
+        }
+        match client.select(want).await {
+            Ok(()) => {
+                tracing::info!("Clash 策略组 {} 已切换到 {want}", cfg.group);
+                st.current = Some(want.to_string());
+            }
+            Err(e) => st.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Hands DIRECT back to every Clash we can reach (both clients' pipes).
+    async fn clash_direct_everywhere(cfg: &ClashConfig) -> ClashState {
+        let mut first: Option<ClashState> = None;
+        for prefixes in [mihomo::VERGE_PIPES, mihomo::CLASH_MI_PIPES] {
+            let (mut st, client, members) = probe_clash(cfg, prefixes).await;
+            if let Some(c) = &client {
+                Self::select(c, cfg, &members, &mut st, DIRECT).await;
+            }
+            if first.as_ref().is_none_or(|f| !f.connected && st.connected) {
+                first = Some(st);
+            }
+            if !cfg.controller.trim().is_empty() {
+                break; // explicit controller: one endpoint only
+            }
+        }
+        first.unwrap_or_default()
+    }
+
+    /// Activates VeNet's system proxy (or keeps it), returning its state.
+    async fn sysproxy_on(&self, cfg: &CoreConfig, server: String) -> SysProxyState {
+        let adapters = self.adapters.clone();
+        let backup = cfg.sysproxy_backup.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut st = SysProxyState {
+                server: Some(server.clone()),
+                ..Default::default()
+            };
+            match backup {
+                Some(b) if b.applied_server == server => match sysproxy::is_ours(&b) {
+                    Ok(true) => st.active = true,
+                    // Changed by someone else (e.g. another proxy tool): leave it.
+                    Ok(false) => st.overridden = true,
+                    Err(e) => st.error = Some(format!("{e:#}")),
+                },
+                Some(b) => {
+                    // Port changed: rewrite with the new server, keep the original backup.
+                    let nb = sysproxy::SysProxyBackup {
+                        applied_server: server.clone(),
+                        ..b
+                    };
+                    match sysproxy::reapply(&nb).and_then(|_| {
+                        adapters
+                            .update_config(|c| c.sysproxy_backup = Some(nb))
+                            .map(|_| ())
+                    }) {
+                        Ok(()) => st.active = true,
+                        Err(e) => st.error = Some(format!("{e:#}")),
+                    }
+                }
+                None => match sysproxy::apply(&server) {
+                    Ok(b) => {
+                        match adapters.update_config(|c| c.sysproxy_backup = Some(b.clone())) {
+                            Ok(_) => {
+                                tracing::info!("已将系统代理设置为 {server}（原设置已备份）");
+                                st.active = true;
+                            }
+                            Err(e) => {
+                                // Without a persisted backup we must not leave our proxy in place.
+                                let _ = sysproxy::restore(&b);
+                                st.error = Some(format!("保存原代理设置失败，已撤销：{e:#}"));
+                            }
+                        }
+                    }
+                    Err(e) => st.error = Some(format!("{e:#}")),
+                },
+            }
+            st
+        })
+        .await
+        .unwrap_or_else(|e| SysProxyState {
+            error: Some(e.to_string()),
+            ..Default::default()
+        })
+    }
+
+    /// Restores the user's original proxy settings if VeNet's are still in place.
+    async fn sysproxy_off(&self) -> SysProxyState {
+        let adapters = self.adapters.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut st = SysProxyState::default();
+            let Some(b) = adapters.config().sysproxy_backup else {
+                return st;
+            };
+            match sysproxy::is_ours(&b) {
+                Ok(true) => match sysproxy::restore(&b) {
+                    Ok(()) => tracing::info!("已恢复原来的系统代理设置"),
+                    Err(e) => {
+                        st.error = Some(format!("恢复系统代理失败：{e:#}"));
+                        st.active = true;
+                        return st;
+                    }
+                },
+                Ok(false) => tracing::info!("系统代理已被其他程序修改，保持现状，不再恢复"),
+                Err(e) => {
+                    st.error = Some(format!("{e:#}"));
+                    return st;
+                }
+            }
+            if let Err(e) = adapters.update_config(|c| c.sysproxy_backup = None) {
+                st.error = Some(format!("{e:#}"));
+            }
+            st
+        })
+        .await
+        .unwrap_or_else(|e| SysProxyState {
+            error: Some(e.to_string()),
+            ..Default::default()
+        })
+    }
+
+    /// Clash Verge mode: make sure the block is injected (and up to date).
+    async fn verge_on(&self, cfg: &CoreConfig) -> VergeState {
+        let adapters = self.adapters.clone();
+        let params_cfg = cfg.clone();
+        tokio::task::spawn_blocking(move || {
+            let (mut st, changed, path) =
+                clash_script::verge_inject(&script_params(&params_cfg, false));
+            if let Some(path) = path {
+                let p = path.display().to_string();
+                if params_cfg.verge_injected.as_deref() != Some(p.as_str())
+                    && let Err(e) = adapters.update_config(|c| c.verge_injected = Some(p.clone()))
+                {
+                    st.error = Some(format!("{e:#}"));
+                }
+            }
+            if changed {
+                tracing::info!("Clash Verge 需要重新加载配置后联动才会生效");
+            }
+            st
+        })
+        .await
+        .unwrap_or_else(|e| VergeState {
+            error: Some(e.to_string()),
+            ..Default::default()
+        })
+    }
+
+    /// Any other mode: remove a previously injected block.
+    async fn verge_off(&self, cfg: &CoreConfig) {
+        let Some(path) = cfg.verge_injected.clone() else {
+            return;
+        };
+        let adapters = self.adapters.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            match clash_script::verge_remove(std::path::Path::new(&path)) {
+                Ok(_) => {
+                    let _ = adapters.update_config(|c| c.verge_injected = None);
+                }
+                Err(e) => tracing::warn!("移除 Clash Verge 联动失败：{e:#}"),
+            }
+        })
+        .await;
+    }
+
+    /// Makes the running state match config.json.
+    pub async fn apply(&self) -> TakeoverStatus {
+        let _g = self.gate.lock().await;
+        let cfg = self.adapters.config();
+        let mut verge = None;
+        if cfg.mode == TakeoverMode::ClashVerge {
+            verge = Some(self.verge_on(&cfg).await);
+        } else {
+            self.verge_off(&cfg).await;
+        }
+
+        let mut problem = None;
+        let clash;
+        let sys;
+        let effective;
+
+        if !cfg.takeover {
+            clash = Self::clash_direct_everywhere(&cfg.clash).await;
+            sys = self.sysproxy_off().await;
+            self.entry.set(None).await;
+            effective = Effective::Off;
+        } else {
+            let entry = match cfg.proxy.listen_addr() {
+                Ok(addr) => self.entry.set(Some(addr)).await,
+                Err(e) => EntryStatus {
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                },
+            };
+            if !entry.running {
+                problem = Some(
+                    entry
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "代理入口未能启动".into()),
+                );
+                clash = Self::clash_direct_everywhere(&cfg.clash).await;
+                sys = self.sysproxy_off().await;
+                effective = Effective::Blocked;
+            } else if cfg.mode == TakeoverMode::System {
+                // Make sure no Clash is also routing to VeNet, then set the system proxy.
+                clash = Self::clash_direct_everywhere(&cfg.clash).await;
+                sys = self
+                    .sysproxy_on(&cfg, format!("127.0.0.1:{}", cfg.proxy.port))
+                    .await;
+                if sys.active {
+                    effective = Effective::SystemProxy;
+                } else {
+                    effective = Effective::Blocked;
+                    problem = Some(if sys.overridden {
+                        "系统代理已被其他程序修改。关闭再打开“接管网络”可重新设置".into()
+                    } else {
+                        sys.error
+                            .clone()
+                            .unwrap_or_else(|| "设置系统代理失败".into())
+                    });
+                }
+            } else {
+                sys = self.sysproxy_off().await;
+                let app = if cfg.mode == TakeoverMode::ClashVerge {
+                    "Clash Verge"
+                } else {
+                    "Clash Mi"
+                };
+                let (mut st, client, members) = probe_clash(&cfg.clash, pipes_for(cfg.mode)).await;
+                match &client {
+                    Some(c) if st.group_exists => {
+                        Self::select(c, &cfg.clash, &members, &mut st, &cfg.clash.target).await;
+                        effective = if st.error.is_none() {
+                            Effective::Clash
+                        } else {
+                            Effective::Blocked
+                        };
+                        problem = st.error.clone();
+                    }
+                    Some(_) => {
+                        effective = Effective::Blocked;
+                        problem = Some(match (cfg.mode, &verge) {
+                            (TakeoverMode::ClashVerge, Some(v)) if v.injected => format!(
+                                "已写入 {app} 全局扩展脚本。请在 {app} 中重新加载配置（或重启 {app}）后生效"
+                            ),
+                            (TakeoverMode::ClashVerge, Some(v)) => v
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| format!("未能写入 {app} 的扩展脚本")),
+                            _ => format!(
+                                "{app} 当前配置里没有 {} 策略组，请在设置中复制联动脚本并在 {app} 中启用",
+                                cfg.clash.group
+                            ),
+                        });
+                    }
+                    None => {
+                        effective = Effective::Blocked;
+                        problem = Some(
+                            if cfg.mode == TakeoverMode::ClashMi
+                                && cfg.clash.controller.trim().is_empty()
+                            {
+                                "没有找到正在运行的 Clash Mi。请确认它已启动，或在设置的 Clash 联动中填写它的控制接口地址".into()
+                            } else {
+                                format!(
+                                    "没有找到正在运行的 {app}（{}）",
+                                    st.error.clone().unwrap_or_default()
+                                )
+                            },
+                        );
+                    }
+                }
+                clash = st;
+            }
+        }
+
+        let mut rt = self.rt.lock().await;
+        if rt.effective != Some(effective) {
+            tracing::info!("接管状态：{effective:?}");
+        }
+        if problem.is_some() && problem != rt.problem {
+            tracing::warn!("接管网络：{}", problem.as_deref().unwrap_or_default());
+        }
+        *rt = Runtime {
+            effective: Some(effective),
+            problem,
+            clash,
+            sysproxy: sys,
+            verge,
+        };
+        drop(rt);
+        self.status().await
+    }
+
+    /// Service shutdown: give traffic its original path back. The config is
+    /// unchanged, so the next start resumes the takeover.
+    pub async fn release(&self) {
+        let _g = self.gate.lock().await;
+        let cfg = self.adapters.config();
+        if cfg.takeover {
+            Self::clash_direct_everywhere(&cfg.clash).await;
+            self.sysproxy_off().await;
+        }
+        self.entry.set(None).await;
+    }
+
+    /// Re-checks Clash for the current mode without changing anything.
+    pub async fn test_clash(&self) -> ClashState {
+        let cfg = self.adapters.config();
+        let (mut st, _, _) = probe_clash(&cfg.clash, pipes_for(cfg.mode)).await;
+        if st.connected && !st.group_exists {
+            st.error = Some(format!(
+                "已连接 Clash，但当前配置里没有策略组 {}",
+                cfg.clash.group
+            ));
+        }
+        st
+    }
+
+    /// Conflict check shown before enabling system mode.
+    pub async fn preflight(&self) -> Preflight {
+        let cfg = self.adapters.config();
+        let ours = format!("127.0.0.1:{}", cfg.proxy.port);
+        let mut p = tokio::task::spawn_blocking(move || {
+            let mut p = Preflight::default();
+            match sysproxy::other_proxy(&ours) {
+                Ok(v) => p.other_proxy = v,
+                Err(e) => p.error = Some(format!("{e:#}")),
+            }
+            if let Ok(list) = discover::list()
+                && let Some(idx) =
+                    discover::best_interface_v4(std::net::Ipv4Addr::new(223, 5, 5, 5))
+                && let Some(a) = list.iter().find(|a| a.if_index == idx)
+                && classify::kind_of(a) == classify::AdapterKind::Virtual
+            {
+                p.tun_default_route = Some(format!("{}（{}）", a.name, a.description));
+            }
+            p
+        })
+        .await
+        .unwrap_or_default();
+        p.clash_running = !mihomo::find_pipes(mihomo::VERGE_PIPES).is_empty()
+            || !mihomo::find_pipes(mihomo::CLASH_MI_PIPES).is_empty();
+        p
+    }
+
+    pub async fn status(&self) -> TakeoverStatus {
+        let cfg = self.adapters.config();
+        let rt = self.rt.lock().await;
+        TakeoverStatus {
+            enabled: cfg.takeover,
+            mode: cfg.mode,
+            effective: rt.effective.unwrap_or(Effective::Off),
+            problem: rt.problem.clone(),
+            port: cfg.proxy.port,
+            entry: self.entry.status().await,
+            clash: rt.clash.clone(),
+            sysproxy: rt.sysproxy.clone(),
+            verge: rt.verge.clone(),
+            clash_settings: ClashSettingsView {
+                controller: cfg.clash.controller.clone(),
+                has_secret: !cfg.clash.secret.is_empty(),
+                group: cfg.clash.group.clone(),
+                target: cfg.clash.target.clone(),
+            },
+        }
+    }
+}

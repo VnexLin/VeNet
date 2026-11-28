@@ -10,17 +10,21 @@
 
 mod adapters;
 mod api;
+mod clash_script;
 mod config;
 mod conntrack;
 mod dialer;
 mod dns;
 mod install;
 mod logging;
+mod mihomo;
 mod netif;
 mod outbound;
 mod proxy;
 mod runtime;
 mod service;
+mod sysproxy;
+mod takeover;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

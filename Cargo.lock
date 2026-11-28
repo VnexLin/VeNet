@@ -4343,6 +4343,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "venet-common",
+ "windows",
 ]
 
 [[package]]
