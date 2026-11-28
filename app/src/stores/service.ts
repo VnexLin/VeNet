@@ -37,7 +37,7 @@ export const useServiceStore = defineStore("service", () => {
     if (conn.value === "connected") {
       return { tone: "ok", text: health.value?.mode === "console" ? "内核运行中（调试）" : "内核运行中" };
     }
-    if (!tauri.inTauri) return { tone: "idle", text: "浏览器预览" };
+    if (!tauri.canConnect) return { tone: "idle", text: "浏览器预览" };
     switch (state.value) {
       case "not_installed":
         return { tone: "idle", text: "服务未安装" };
@@ -96,17 +96,19 @@ export const useServiceStore = defineStore("service", () => {
   }
 
   async function refresh() {
-    try {
-      status.value = await tauri.serviceStatus();
-      statusError.value = null;
-    } catch (e) {
-      statusError.value = errorMessage(e);
+    if (tauri.inTauri) {
+      try {
+        status.value = await tauri.serviceStatus();
+        statusError.value = null;
+      } catch (e) {
+        statusError.value = errorMessage(e);
+      }
     }
     if (conn.value === "connected" && Date.now() - lastBeat > STALE_MS) {
       dropConnection("内核无响应");
     }
     // Connect whenever a core may be listening: the service, or a console `venet-core run`.
-    if (conn.value === "disconnected" && tauri.inTauri) {
+    if (conn.value === "disconnected" && tauri.canConnect) {
       await connect();
     }
   }

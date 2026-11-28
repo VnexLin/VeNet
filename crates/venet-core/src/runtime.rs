@@ -1,13 +1,14 @@
 //! Shared start-up path for console and service mode.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use tokio::net::TcpListener;
 use venet_common::control::{ControlError, ControlInfo};
 use venet_common::{DEFAULT_CONTROL_LISTEN, paths};
 
+use crate::adapters::AdapterManager;
 use crate::{api, logging};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +32,10 @@ pub struct AppState {
     pub mode: Mode,
     pub control: ControlInfo,
     pub elevated: bool,
+    pub adapters: Arc<AdapterManager>,
 }
+
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
 
 /// 32 random bytes as 64 lowercase hex chars.
 pub fn generate_token() -> anyhow::Result<String> {
@@ -71,11 +75,28 @@ pub async fn serve(
     let listener = TcpListener::bind(&control.listen)
         .await
         .with_context(|| format!("控制接口无法监听 {}（端口可能被占用）", control.listen))?;
+    let adapters = Arc::new(AdapterManager::load()?);
     let state = Arc::new(AppState {
         started: Instant::now(),
         mode,
         control,
         elevated: venet_common::security::is_elevated(),
+        adapters: adapters.clone(),
+    });
+    // Re-identify re-plugged adapters, keep metrics applied and retry pending
+    // restores. Polling for now; NotifyIpInterfaceChange arrives in M2.
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(RECONCILE_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let m = adapters.clone();
+            match tokio::task::spawn_blocking(move || m.reconcile()).await {
+                Ok(Err(e)) => tracing::debug!("网卡巡检失败：{e:#}"),
+                Err(e) => tracing::warn!("网卡巡检任务异常：{e}"),
+                Ok(Ok(_)) => {}
+            }
+        }
     });
     tracing::info!(
         version = venet_common::VERSION,

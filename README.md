@@ -48,7 +48,31 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 
 **方式 B：安装服务**，运行 `pnpm --dir app tauri dev`，在“设置 → 内核服务”里点“安装服务”（会弹 UAC）。注意：服务运行时会占用 `target\debug\venet-core.exe`，重新编译内核前要先在界面里停止服务。
 
-卸载：在“设置 → 内核服务 → 卸载服务”操作，可选择同时删除数据目录。
+卸载：在“设置 → 内核服务 → 卸载服务”操作，可选择同时删除数据目录。卸载服务时会先取消注册所有网卡，并恢复 VeNet 改过的跃点数。
+
+**只调界面时**（浏览器预览，不启动 Tauri）：在内核以控制台模式运行时打开 `http://localhost:1420/?devToken=<.dev-data/control.json 里的 token>`，页面会直接连接本机内核。这条路径只在 `vite dev` 下存在，生产构建会去掉。
+
+## 网卡注册
+
+- 内核会列出所有网卡，按接口类型、硬件标志、连接状态、IPv4 地址和默认网关判断是否推荐。名称黑名单（Mihomo、Tailscale、VMware、Sangfor 等）只作兜底。虚拟网卡不能注册，以免绑定到 TUN 造成环路。
+- 注册和取消注册都要在界面手动确认。注册手机 USB 共享时可勾选“调高跃点数”（默认 500），让系统默认路由继续走 WLAN。VeNet 会记下原值，取消注册或卸载服务时恢复。修改跃点数需要服务（SYSTEM）权限。
+- 手机重新插拔后如果出现为新接口（如 Ethernet → Ethernet 2），内核每 3 秒巡检一次，会按描述重新识别，并按需要重新调高跃点数。
+- “出网检测”会把 socket 绑定到该网卡（`IP_UNICAST_IF`），向 223.5.5.5:53 / 119.29.29.29:53 发起 TCP 握手，不依赖 Windows 的“无法访问 internet”判断，也不受代理 TUN 影响。
+- “生成 Mihomo 配置”（M0 原型）：按已注册网卡生成 `direct` 出站、每张网卡各复制一份代理节点，以及 `consistent-hashing` 负载均衡组和规则。生成结果只在界面中显示，不写入任何文件。
+
+## 控制接口
+
+全部在 `/api/v1` 下，需要 `Authorization: Bearer <token>`（WebSocket 用 `?token=`）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/health` | 内核状态 |
+| GET | `/logs?limit=N` | 最近日志 |
+| GET | `/ws` | 事件流（hello / heartbeat / log） |
+| GET | `/adapters` | 网卡列表、注册项、系统默认出口 |
+| POST | `/adapters/register` | `{guid, manage_metric, target_metric?}` |
+| POST | `/adapters/{id}/unregister` | 取消注册并恢复跃点数 |
+| POST | `/adapters/probe` | `{guid}`：绑定该网卡做出网检测 |
 
 ## 内核命令行
 

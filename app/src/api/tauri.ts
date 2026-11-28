@@ -4,6 +4,27 @@ import type { CommandResult, ControlEndpoint, ServiceStatus } from "./types";
 
 export const inTauri = isTauri();
 
+/**
+ * Development only (`vite dev` in a plain browser): connect straight to a
+ * console-mode core with `?devToken=<token from .dev-data/control.json>`.
+ * Compiled out of production builds.
+ */
+function devEndpoint(): ControlEndpoint | null {
+  if (!import.meta.env.DEV || inTauri) return null;
+  try {
+    const fromUrl = new URLSearchParams(location.search).get("devToken");
+    if (fromUrl) sessionStorage.setItem("venet.devToken", fromUrl);
+    const token = sessionStorage.getItem("venet.devToken");
+    if (!token) return null;
+    return { base_url: "http://127.0.0.1:47821", ws_url: "ws://127.0.0.1:47821/api/v1/ws", token };
+  } catch {
+    return null;
+  }
+}
+
+/** True when the UI can reach a core: inside the app, or via the dev token. */
+export const canConnect = inTauri || devEndpoint() !== null;
+
 function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!inTauri) {
     return Promise.reject(new Error("请在 VeNet 应用内打开此页面"));
@@ -20,4 +41,7 @@ export const serviceStop = () => call<void>("service_stop");
 export const serviceInstall = (autoStart: boolean) => call<CommandResult>("service_install", { autoStart });
 /** Shows a UAC prompt; resolves after the elevated uninstaller exits. */
 export const serviceUninstall = (purge: boolean) => call<CommandResult>("service_uninstall", { purge });
-export const controlEndpoint = () => call<ControlEndpoint>("control_endpoint");
+export const controlEndpoint = (): Promise<ControlEndpoint> => {
+  const dev = devEndpoint();
+  return dev ? Promise.resolve(dev) : call<ControlEndpoint>("control_endpoint");
+};

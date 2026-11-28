@@ -247,12 +247,19 @@ pub fn uninstall(opts: UninstallOptions) -> anyhow::Result<String> {
         removed = true;
     }
 
+    // The service is stopped now, so nothing re-applies metrics behind our back:
+    // unregister every adapter and restore what VeNet changed.
+    let released = match crate::adapters::release_all_for_uninstall() {
+        Ok(lines) => lines,
+        Err(e) => vec![format!("恢复网卡设置失败：{e:#}")],
+    };
+
     let data_dir = paths::data_dir();
     if opts.purge {
         remove_dir_with_retry(&data_dir)?;
     }
 
-    Ok(match (removed, opts.purge) {
+    let summary = match (removed, opts.purge) {
         (true, true) => format!(
             "服务 {SERVICE_NAME} 已卸载，数据目录 {} 已删除",
             data_dir.display()
@@ -263,7 +270,11 @@ pub fn uninstall(opts: UninstallOptions) -> anyhow::Result<String> {
         ),
         (false, true) => format!("服务未安装；数据目录 {} 已删除", data_dir.display()),
         (false, false) => "服务未安装，无需卸载".to_string(),
-    })
+    };
+    Ok(std::iter::once(summary)
+        .chain(released)
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 #[cfg(test)]

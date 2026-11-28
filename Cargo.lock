@@ -4365,6 +4365,7 @@ dependencies = [
  "getrandom 0.4.3",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "tower-http 0.7.1",
  "tracing",

@@ -6,19 +6,29 @@ import { ArrowDown, ArrowUp, Cable, Network } from "@lucide/vue";
 import PageHeader from "@/components/PageHeader.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import ServiceCallout from "@/components/ServiceCallout.vue";
+import StatusDot from "@/components/StatusDot.vue";
 import { useServiceStore } from "@/stores/service";
+import { useAdaptersPolling } from "@/stores/adapters";
 import { formatUptime } from "@/utils/format";
+import { KIND_ICON, KIND_LABEL } from "@/utils/adapters";
 
 const service = useServiceStore();
+const adapters = useAdaptersPolling();
 const router = useRouter();
 
+const registered = computed(() => adapters.view?.registered ?? []);
+
 // Traffic figures come with the scheduler (M1); until then show "—" instead of made-up numbers.
-const tiles = [
+const tiles = computed(() => [
   { label: "下载速率", icon: ArrowDown, value: "—" },
   { label: "上传速率", icon: ArrowUp, value: "—" },
   { label: "活跃连接", icon: Cable, value: "—" },
-  { label: "在线线路", icon: Network, value: "—" },
-];
+  {
+    label: "在线线路",
+    icon: Network,
+    value: adapters.view ? `${adapters.onlineRegistered.length} / ${registered.value.length}` : "—",
+  },
+]);
 
 const core = computed(() => {
   const h = service.health;
@@ -50,8 +60,22 @@ const core = computed(() => {
 
     <section class="grid">
       <div class="card panel">
-        <div class="panel-head"><h2 class="card-title">线路</h2></div>
+        <div class="panel-head">
+          <h2 class="card-title">线路</h2>
+          <NButton v-if="registered.length" size="tiny" quaternary @click="router.push('/adapters')">管理</NButton>
+        </div>
+        <div v-if="registered.length" class="lines">
+          <div v-for="r in registered" :key="r.id" class="line">
+            <component :is="KIND_ICON[r.kind]" :size="16" :stroke-width="1.8" class="line-icon" />
+            <span class="line-name">{{ r.current?.name ?? r.display_name }}</span>
+            <span class="muted line-kind">{{ KIND_LABEL[r.kind] }}</span>
+            <StatusDot :tone="r.current?.up ? 'ok' : 'idle'" />
+            <span class="line-state">{{ r.current?.up ? "在线" : "离线" }}</span>
+          </div>
+          <div class="muted lines-note">实时速率曲线将在调度器（M1）接入后显示。</div>
+        </div>
         <EmptyState
+          v-else
           :icon="Network"
           title="还没有注册网卡"
           description="注册 WLAN 和手机 USB 共享网卡后，这里会显示每条线路的实时速率曲线。"
@@ -128,6 +152,35 @@ dd {
   margin: 0;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+.lines {
+  margin-top: 10px;
+}
+.line {
+  display: grid;
+  grid-template-columns: 20px auto 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.line-icon {
+  color: var(--accent);
+}
+.line-name {
+  font-weight: 600;
+}
+.line-kind {
+  font-size: 12px;
+}
+.line-state {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.lines-note {
+  margin-top: 14px;
+  font-size: 12px;
 }
 .placeholder {
   padding: 40px 0;

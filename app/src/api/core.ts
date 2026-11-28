@@ -1,25 +1,66 @@
 // HTTP / WebSocket client for the core's control API (venet-core/src/api.rs).
-import type { ControlEndpoint, CoreEvent, Health, LogEntry } from "./types";
+import type {
+  ActionResult,
+  AdaptersView,
+  ControlEndpoint,
+  CoreEvent,
+  Health,
+  LogEntry,
+  ProbeResult,
+} from "./types";
 
 export class CoreClient {
   constructor(readonly endpoint: ControlEndpoint) {}
 
-  private async get<T>(path: string): Promise<T> {
+  private async request<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 4000): Promise<T> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.endpoint.token}` };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(this.endpoint.base_url + path, {
-      headers: { Authorization: `Bearer ${this.endpoint.token}` },
-      signal: AbortSignal.timeout(4000),
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status === 401) throw new Error("内核拒绝了访问令牌");
-    if (!res.ok) throw new Error(`内核返回 HTTP ${res.status}`);
+    if (!res.ok) {
+      let msg = `内核返回 HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) msg = err.error;
+      } catch {
+        /* not JSON */
+      }
+      throw new Error(msg);
+    }
     return (await res.json()) as T;
   }
 
   health(): Promise<Health> {
-    return this.get<Health>("/api/v1/health");
+    return this.request("GET", "/api/v1/health");
   }
 
   logs(limit = 500): Promise<LogEntry[]> {
-    return this.get<LogEntry[]>(`/api/v1/logs?limit=${limit}`);
+    return this.request("GET", `/api/v1/logs?limit=${limit}`);
+  }
+
+  adapters(): Promise<AdaptersView> {
+    return this.request("GET", "/api/v1/adapters", undefined, 8000);
+  }
+
+  register(guid: string, manageMetric: boolean, targetMetric: number): Promise<ActionResult> {
+    return this.request("POST", "/api/v1/adapters/register", {
+      guid,
+      manage_metric: manageMetric,
+      target_metric: targetMetric,
+    }, 10000);
+  }
+
+  unregister(id: string): Promise<ActionResult> {
+    return this.request("POST", `/api/v1/adapters/${encodeURIComponent(id)}/unregister`, {}, 10000);
+  }
+
+  probe(guid: string): Promise<ProbeResult> {
+    return this.request("POST", "/api/v1/adapters/probe", { guid }, 10000);
   }
 
   /** Opens the event stream. `onClose` fires once, whatever the reason. */

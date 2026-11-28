@@ -8,24 +8,106 @@
 //! - `GET /health`         — liveness and basic process info
 //! - `GET /logs?limit=N`   — recent log entries (max 1000)
 //! - `GET /ws?token=...`   — event stream (`Event` JSON messages)
+//! - `GET /adapters`       — discovered adapters, registrations, default route
+//! - `POST /adapters/register`        — `{guid, manage_metric, target_metric?}`
+//! - `POST /adapters/{id}/unregister` — unregister and restore metrics
+//! - `POST /adapters/probe`           — `{guid}`: TCP probe through that adapter
+//!
+//! Errors are `{"error": "..."}` with status 400 (request) or 500 (internal).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 use tower_http::cors::CorsLayer;
 use venet_common::api::{Event, Health, LogEntry};
 
+use crate::adapters::{self, ActionResult, AdaptersView};
+use crate::dialer::{self, ProbeResult};
 use crate::logging;
+use crate::netif::discover;
 use crate::runtime::AppState;
+
+/// Error body for failed requests.
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+fn bad_request(e: anyhow::Error) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+/// Runs blocking Win32 work off the async runtime.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(bad_request)
+}
+
+async fn adapters_view(State(state): State<Arc<AppState>>) -> Result<Json<AdaptersView>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || m.view()).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct RegisterBody {
+    guid: String,
+    manage_metric: bool,
+    target_metric: Option<u32>,
+}
+
+async fn adapters_register(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<RegisterBody>,
+) -> Result<Json<ActionResult>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || m.register(&body.guid, body.manage_metric, body.target_metric))
+        .await
+        .map(Json)
+}
+
+async fn adapters_unregister(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ActionResult>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || m.unregister(&id)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct ProbeBody {
+    guid: String,
+}
+
+async fn adapters_probe(Json(body): Json<ProbeBody>) -> Result<Json<ProbeResult>, ApiError> {
+    let (local, if_index) = blocking(move || {
+        let list = discover::list()?;
+        let a = list
+            .iter()
+            .find(|a| a.guid.eq_ignore_ascii_case(&body.guid))
+            .ok_or_else(|| anyhow::anyhow!("找不到网卡 {}", body.guid))?;
+        let local = adapters::probe_address(a)
+            .ok_or_else(|| anyhow::anyhow!("{} 没有可用的 IPv4 地址", a.name))?;
+        Ok((local, a.if_index))
+    })
+    .await?;
+    Ok(Json(dialer::probe(local, if_index).await))
+}
 
 /// Origins allowed to call the API from a browser context: the Tauri WebView
 /// (Windows serves the app from `http(s)://tauri.localhost`) and the Vite dev server.
@@ -52,6 +134,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/logs", get(logs))
         .route("/api/v1/ws", get(ws))
+        .route("/api/v1/adapters", get(adapters_view))
+        .route("/api/v1/adapters/register", post(adapters_register))
+        .route("/api/v1/adapters/probe", post(adapters_probe))
+        .route(
+            "/api/v1/adapters/{id}/unregister",
+            post(adapters_unregister),
+        )
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         // CORS wraps auth, so preflight requests are answered without a token.
         .layer(cors)

@@ -57,3 +57,104 @@ export type CoreEvent =
   | { type: "hello"; version: string; pid: number }
   | { type: "heartbeat"; uptime_secs: number }
   | ({ type: "log" } & LogEntry);
+
+// ---- adapters (crates/venet-core/src/adapters.rs, netif/*) ----
+
+export type AdapterKind = "wlan" | "ethernet" | "usb_tether" | "virtual" | "other";
+export type IpFamily = "v4" | "v6";
+
+export interface IfAddr {
+  addr: string;
+  prefix: number;
+}
+
+export interface MetricState {
+  metric: number;
+  automatic: boolean;
+}
+
+export interface AdapterEntry {
+  guid: string;
+  luid: number;
+  if_index: number;
+  ipv6_if_index: number;
+  name: string;
+  description: string;
+  if_type: number;
+  up: boolean;
+  hardware: boolean;
+  mac: string | null;
+  ipv4: IfAddr[];
+  ipv6: IfAddr[];
+  gateways_v4: string[];
+  gateways_v6: string[];
+  dns: string[];
+  metric_v4: MetricState | null;
+  metric_v6: MetricState | null;
+  tx_speed_bps: number;
+  rx_speed_bps: number;
+  kind: AdapterKind;
+  recommended: boolean;
+  reasons: string[];
+  block_reason: string | null;
+  registered_id: string | null;
+}
+
+export interface MetricChange {
+  guid: string;
+  name: string;
+  family: IpFamily;
+  original: MetricState;
+  applied: number;
+}
+
+export interface BoundInterface {
+  guid: string;
+  name: string;
+  if_index: number;
+  up: boolean;
+  ipv4: IfAddr[];
+  metric_v4: MetricState | null;
+}
+
+export interface RegisteredEntry {
+  id: string;
+  display_name: string;
+  description: string;
+  kind: AdapterKind;
+  known_guids: string[];
+  manage_metric: boolean;
+  target_metric: number;
+  registered_at_ms: number;
+  metric_changes: MetricChange[];
+  current: BoundInterface | null;
+}
+
+export interface DefaultRoute {
+  if_index: number;
+  name: string | null;
+  registered: boolean;
+}
+
+export interface AdaptersView {
+  adapters: AdapterEntry[];
+  registered: RegisteredEntry[];
+  pending_restores: MetricChange[];
+  default_route: DefaultRoute | null;
+  can_change_metric: boolean;
+  scanned_at_ms: number;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+  details: string[];
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  latency_ms: number | null;
+  local: string;
+  target: string | null;
+  error: string | null;
+}

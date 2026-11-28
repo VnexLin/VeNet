@@ -8,9 +8,13 @@
 //! - `uninstall` — unregister the service (optionally delete all data).
 //!   Needs administrator rights.
 
+mod adapters;
 mod api;
+mod config;
+mod dialer;
 mod install;
 mod logging;
+mod netif;
 mod runtime;
 mod service;
 
