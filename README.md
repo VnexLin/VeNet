@@ -86,8 +86,9 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 
 | 模式 | 做法 |
 |---|---|
-| 系统模式（默认） | VeNet 自己接管：把当前登录用户的 Windows 系统代理指向 `127.0.0.1:端口`。改之前逐字节备份原设置（存进 config.json），关闭或换模式时原样写回；如果期间被其他程序改过，就不覆盖。开启前会弹窗确认，并列出检测到的冲突：其他程序设置的系统代理、默认出口是虚拟网卡（TUN/VPN）、Clash 正在运行。之后会加入 VeNet 自己的 TUN。 |
+| 系统模式（默认） | VeNet 自己接管：把当前登录用户的 Windows 系统代理指向 `127.0.0.1:端口`。改之前逐字节备份原设置（存进 config.json），关闭或换模式时原样写回；如果期间被其他程序改过，就不覆盖。开启前会弹窗确认，并列出检测到的冲突：其他程序设置的系统代理、默认出口是虚拟网卡（TUN/VPN）、Clash 正在运行。需要 TUN 全局接管时用「内置内核」模式。 |
 | Clash Verge | Clash Verge 的 TUN 在上游，先按它的规则分流，原本 DIRECT 的流量交给 VeNet。选择该模式时（需确认），内核把联动代码追加到 Clash Verge Rev 的全局扩展脚本 `profiles\Script.js` 末尾（带标记，包装原有 `main`，首次写入前备份为 `Script.js.venet-backup`）；写入后在 Clash Verge 中重新加载配置一次。内核通过 Clash Verge 的控制管道把 `VeNet` 策略组切到 `VeNet-Auto`，关闭或服务停止时切回 DIRECT。换模式或删除服务时自动移除联动代码。 |
+| 内置内核 | VeNet 运行打包的 mihomo（`third_party/mihomo`，见其 README）：在“设置 → 内置内核”添加订阅（Clash / mihomo 格式链接或粘贴配置），选择系统代理或 TUN 接管；mihomo 按规则 / 全局 / 直连分流，走代理的发往节点，直连流量交给 VeNet 按连接并线。“代理”页可选节点、测延迟、看规则和连接；侧边栏可即时切换规则 / 全局 / 直连。还支持局域网连接、DNS 覆写、节点连接也经 VeNet 并线。 |
 | Clash Mi | 与 Clash Verge 相同的联动方式；联动脚本需在设置 → Clash 联动中复制，手动加到 Clash Mi 的覆写 / 扩展脚本。找不到 Clash Mi 时在“高级”中填写它的控制接口（`127.0.0.1:端口` + secret）。 |
 
 联动脚本把规则、子规则和策略组里所有 DIRECT 改为 `VeNet`，并添加 `VeNet-Core`（SOCKS5，含 UDP）、`VeNet-Auto`（fallback：VeNet 未运行时自动回落 DIRECT）、`VeNet` 以及 `PROCESS-NAME,venet-core.exe,DIRECT`；可重复应用。
@@ -121,11 +122,21 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 | POST | `/adapters/{id}/enable` | `{enabled}`：启用 / 停用注册的网卡 |
 | GET | `/connections` | 活跃连接 |
 | GET / PUT | `/takeover` | 接管状态 / `{enabled}` |
-| PUT | `/settings/mode` | `{mode}`：`system` / `clash_verge` / `clash_mi` |
+| PUT | `/settings/mode` | `{mode}`：`system` / `clash_verge` / `clash_mi` / `builtin` |
 | PUT | `/settings/port` | `{port}`：代理入口端口 |
 | PUT | `/settings/clash` | `{controller, secret?, group, target}` |
 | POST | `/clash/test` | 检查 Clash 控制接口与策略组 |
 | POST | `/shutdown` | 控制台模式正常退出（调试脚本使用） |
+| GET | `/kernel` | 内置内核：状态、设置、订阅 |
+| PUT | `/kernel/settings` | 端口、局域网、TUN、DNS 覆写、并线选项 |
+| POST | `/kernel/profiles` | 添加订阅 `{name, url}` 或 `{name, content}` |
+| POST | `/kernel/profiles/{id}/{update\|activate\|delete}` | 更新 / 切换 / 删除订阅 |
+| GET | `/kernel/proxies` | 策略组与节点 |
+| POST | `/kernel/proxies/select` | `{group, name}` |
+| POST | `/kernel/delay` | `{name}` 或 `{group}` 测延迟 |
+| PUT | `/kernel/mode` | `{mode}` 规则 / 全局 / 直连，即时生效 |
+| GET | `/kernel/rules` | 规则 |
+| GET | `/kernel/connections` | 内核连接；`POST /kernel/connections/close {id?}` 关闭 |
 | GET | `/vnic` | VeNet 虚拟网卡状态 |
 | POST | `/vnic/install` | 安装（创建）VeNet 虚拟网卡 |
 | POST | `/vnic/uninstall` | 删除虚拟网卡，没有其他程序使用时一并删除 Wintun 驱动 |

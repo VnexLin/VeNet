@@ -26,6 +26,7 @@ const script = ref("");
 const st = computed(() => takeover.status);
 const settings = computed(() => st.value?.clash_settings);
 const mode = computed(() => st.value?.mode ?? "system");
+const clashMode = computed(() => mode.value === "clash_verge" || mode.value === "clash_mi");
 const clash = computed(() => tested.value ?? st.value?.clash ?? null);
 
 watch(
@@ -101,12 +102,12 @@ async function copy() {
           {{ settings?.group ?? "VeNet" }} 策略组：打开接管时指向 VeNet，关闭或服务停止时切回 DIRECT。
         </p>
       </div>
-      <NButton size="small" secondary :disabled="!service.connected || mode === 'system'" :loading="testing" @click="test">
+      <NButton size="small" secondary :disabled="!service.connected || !clashMode" :loading="testing" @click="test">
         测试连接
       </NButton>
     </div>
 
-    <div v-if="mode === 'system'" class="muted small">当前为系统模式，不使用 Clash 联动。可在上方切换到 Clash Verge 或 Clash Mi 模式。</div>
+    <div v-if="!clashMode" class="muted small">当前为{{ MODE_TEXT[mode] }}，不使用外部 Clash 联动。可在上方切换到 Clash Verge 或 Clash Mi 模式。</div>
     <template v-else>
       <div class="status">
         <span class="muted">{{ MODE_TEXT[mode] }}：</span>

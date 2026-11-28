@@ -27,6 +27,11 @@ pub const ALL: &[(&str, &str)] = &[
     (T_GROUP_MISSING, "Clash 配置里没有 VeNet 策略组"),
     (T_TARGET_MISSING, "策略组里缺少目标成员"),
     (T_SELECT_FAILED, "切换策略组失败"),
+    (T_KERNEL_MISSING, "找不到内置内核 mihomo.exe"),
+    (T_KERNEL_CONFIG, "内置内核配置无效"),
+    (T_KERNEL_CRASH, "内置内核反复退出"),
+    (T_KERNEL_START, "内置内核启动失败"),
+    (T_KERNEL_TUN_ADMIN, "TUN 需要内核服务"),
     (A_BAD_REQUEST, "请求无效"),
     (A_PORT, "端口超出范围"),
     (A_CONTROLLER, "Clash 控制接口地址无效"),
@@ -45,6 +50,11 @@ pub const ALL: &[(&str, &str)] = &[
     (A_CONFIG_IO, "读写配置文件失败"),
     (A_VNIC_DLL, "无法加载 wintun.dll"),
     (A_VNIC_CREATE, "创建虚拟网卡失败"),
+    (A_SUB_DOWNLOAD, "下载订阅失败"),
+    (A_SUB_FORMAT, "订阅格式无效"),
+    (A_SUB_NOT_FOUND, "找不到订阅"),
+    (A_KERNEL_NOT_RUNNING, "内置内核没有运行"),
+    (A_KERNEL_API, "内置内核控制接口出错"),
     (A_INTERNAL, "内核内部错误"),
     (S_CORE_MISSING, "找不到内核程序"),
     (S_QUERY, "查询服务状态失败"),
@@ -55,6 +65,7 @@ pub const ALL: &[(&str, &str)] = &[
     (S_INSTALL, "安装或删除服务失败"),
     (S_USER_SID, "获取当前用户 SID 失败"),
     (S_REFRESH_PROXY, "通知系统刷新代理设置失败"),
+    (S_AUTOSTART, "设置开机自启失败"),
     (C_CONTROL_FILE, "读取控制文件失败"),
     (C_UNREACHABLE, "无法连接内核控制接口"),
     (C_TOKEN, "内核拒绝了访问令牌"),
@@ -75,6 +86,11 @@ pub const T_VERGE_INJECT: &str = "VN-T312";
 pub const T_GROUP_MISSING: &str = "VN-T313";
 pub const T_TARGET_MISSING: &str = "VN-T321";
 pub const T_SELECT_FAILED: &str = "VN-T322";
+pub const T_KERNEL_MISSING: &str = "VN-T401";
+pub const T_KERNEL_CONFIG: &str = "VN-T402";
+pub const T_KERNEL_CRASH: &str = "VN-T403";
+pub const T_KERNEL_START: &str = "VN-T404";
+pub const T_KERNEL_TUN_ADMIN: &str = "VN-T405";
 
 // --- A: control-API requests -----------------------------------------------
 pub const A_BAD_REQUEST: &str = "VN-A100";
@@ -95,6 +111,11 @@ pub const A_ENUM_ADAPTERS: &str = "VN-A210";
 pub const A_CONFIG_IO: &str = "VN-A301";
 pub const A_VNIC_DLL: &str = "VN-A401";
 pub const A_VNIC_CREATE: &str = "VN-A402";
+pub const A_SUB_DOWNLOAD: &str = "VN-A601";
+pub const A_SUB_FORMAT: &str = "VN-A602";
+pub const A_SUB_NOT_FOUND: &str = "VN-A603";
+pub const A_KERNEL_NOT_RUNNING: &str = "VN-A611";
+pub const A_KERNEL_API: &str = "VN-A612";
 pub const A_INTERNAL: &str = "VN-A500";
 
 // --- S: service management (GUI) -------------------------------------------
@@ -107,6 +128,7 @@ pub const S_ELEVATE: &str = "VN-S202";
 pub const S_INSTALL: &str = "VN-S203";
 pub const S_USER_SID: &str = "VN-S204";
 pub const S_REFRESH_PROXY: &str = "VN-S301";
+pub const S_AUTOSTART: &str = "VN-S302";
 
 // --- C: GUI ↔ core connection ----------------------------------------------
 pub const C_CONTROL_FILE: &str = "VN-C101";

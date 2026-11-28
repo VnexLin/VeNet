@@ -7,6 +7,8 @@
 //! - hands the control-API address and token to the WebView,
 //! - broadcasts WinINet "settings changed" after the core edits the system proxy.
 
+mod startup;
+
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -192,7 +194,24 @@ fn refresh_system_proxy() -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // A second launch (e.g. from the Start menu while autostarted) shows
+        // the running window instead of opening another VeNet.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            startup::show_main(app);
+        }))
+        .setup(|app| {
+            startup::setup_tray(app.handle())?;
+            // The window starts hidden; show it unless started with --silent.
+            if !startup::started_silent() {
+                startup::show_main(app.handle());
+            }
+            Ok(())
+        })
+        .on_window_event(startup::on_window_event)
         .invoke_handler(tauri::generate_handler![
+            startup::autostart_get,
+            startup::autostart_set,
+            startup::set_close_to_tray,
             service_status,
             service_start,
             service_stop,

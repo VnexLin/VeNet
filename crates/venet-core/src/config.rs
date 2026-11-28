@@ -34,6 +34,9 @@ pub struct CoreConfig {
     /// written back when the takeover ends.
     #[serde(default)]
     pub verge_backup: Option<crate::clash_script::VergeBackup>,
+    /// Bundled mihomo ("内置内核") settings and subscriptions.
+    #[serde(default)]
+    pub kernel: KernelConfig,
     /// VeNet's virtual adapter was installed by the user; the core re-creates
     /// it on every start.
     #[serde(default)]
@@ -58,6 +61,10 @@ pub enum TakeoverMode {
     ClashVerge,
     /// Clash Mi (mihomo): linked through its controller; script applied by the user.
     ClashMi,
+    /// The bundled mihomo ("内置内核"): VeNet runs it with the active
+    /// subscription; traffic enters by its TUN or the system proxy, and its
+    /// DIRECT traffic goes through VeNet's bonding.
+    Builtin,
 }
 
 /// Local SOCKS5 entry. Always bound to 127.0.0.1 (it has no authentication);
@@ -204,4 +211,89 @@ impl CoreConfig {
         std::fs::rename(&tmp, path).with_context(|| format!("写入 {} 失败", path.display()))?;
         Ok(())
     }
+}
+
+/// Settings of the bundled mihomo. Subscription contents live in
+/// `<data>\mihomo\profiles\<id>.yaml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelConfig {
+    /// mihomo's mixed (HTTP + SOCKS5) port, used by the system proxy and LAN devices.
+    #[serde(default = "default_kernel_port")]
+    pub mixed_port: u16,
+    /// Let other devices on the LAN use the proxy (listens on all addresses).
+    #[serde(default)]
+    pub allow_lan: bool,
+    #[serde(default)]
+    pub mode: crate::profile::ProxyMode,
+    /// Take over with mihomo's TUN (needs the service); otherwise the system proxy.
+    #[serde(default)]
+    pub tun: bool,
+    #[serde(default)]
+    pub dns: crate::profile::DnsOverride,
+    /// DIRECT traffic goes through VeNet's bonding.
+    #[serde(default = "default_true")]
+    pub bond_direct: bool,
+    /// Connections to proxy nodes go through VeNet's bonding too.
+    #[serde(default)]
+    pub bond_nodes: bool,
+    /// Controller secret (generated on first use).
+    #[serde(default)]
+    pub secret: String,
+    #[serde(default)]
+    pub profiles: Vec<ProfileEntry>,
+    /// Id of the subscription in use; `None` = no profile (everything DIRECT).
+    #[serde(default)]
+    pub active: Option<String>,
+}
+
+fn default_kernel_port() -> u16 {
+    7890
+}
+
+impl Default for KernelConfig {
+    fn default() -> Self {
+        Self {
+            mixed_port: default_kernel_port(),
+            allow_lan: false,
+            mode: Default::default(),
+            tun: false,
+            dns: Default::default(),
+            bond_direct: true,
+            bond_nodes: false,
+            secret: String::new(),
+            profiles: Vec::new(),
+            active: None,
+        }
+    }
+}
+
+/// One subscription (remote URL) or imported profile.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileEntry {
+    pub id: String,
+    pub name: String,
+    /// Subscription URL; `None` for a profile imported as text.
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub updated_ms: u64,
+    /// From the `subscription-userinfo` header, when the provider sends it.
+    #[serde(default)]
+    pub usage: Option<SubscriptionUsage>,
+    /// Auto-update interval in hours (0 = manual only).
+    #[serde(default = "default_update_hours")]
+    pub update_hours: u32,
+}
+
+fn default_update_hours() -> u32 {
+    24
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubscriptionUsage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    /// Unix seconds; 0 = no expiry.
+    pub expire: u64,
 }

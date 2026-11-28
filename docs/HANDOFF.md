@@ -23,6 +23,7 @@
 | 前后端通信 | 127.0.0.1 HTTP + WebSocket，Bearer 令牌 |
 | 注册与卸载 | 只有**服务**和**网卡**需要注册，都由用户**在应用内手动**完成；两者都要能安装（注册）、启动（启用）和删除。删除网卡注册会恢复跃点数；删除服务会恢复所有改动 |
 | 接管开关 | 侧边栏“接管网络”开关，旁边是**模式选择**。打开开关时如果服务没运行就启动它；打开 VeNet 本身**不会**启动服务。关闭开关时恢复原网络配置，服务继续运行 |
+| 内置内核 | **2026-11-29 用户决定**：把 mihomo 预编译程序（Go 构建，但不需要装 Go）作为子进程打包进来，订阅、代理、测速、规则在 VeNet 里完成，不再需要修改外部 Clash。顺序：应用 → mihomo（TUN / 系统代理 → 规则 / 全局 / 直连）→ 走代理的发往节点，直连交给 VeNet 并线。见 `kernel.rs`、`profile.rs`、`subs.rs` |
 | 接管模式 | **系统模式（默认）**：VeNet 自己接管，目前用系统代理，以后加自己的 TUN。**Clash Verge**：自动向它注入联动代码。**Clash Mi**：联动，脚本由用户手动应用。Mihomo 只是适配对象，**不是必需的** |
 | 系统模式确认 | 开启前弹窗，让用户确认没有其他 TUN 或代理在运行，并列出检测到的冲突（文案已写好） |
 | 默认出口 | 有已注册、已启用且在线的网卡时**只用这些**；否则自动使用在线的物理 WLAN / 以太网卡，**不回退到系统默认路由**（它可能是 TUN，会形成环路） |
@@ -98,11 +99,16 @@ crates/venet-core/src/
   proxy/relay.rs              双向拷贝 + 实时计数
   conntrack.rs                活跃连接表
   takeover.rs                 接管开关与三种模式、预检、释放
+  kernel.rs                   内置内核：查找 mihomo.exe、`-t` 校验配置、无窗口子进程 + 作业对象（随内核退出）、日志转发、崩溃重启保护
+  panel.rs                    代理面板：经命名管道访问 mihomo 控制接口（策略组/选择/测速/规则/连接/模式）
+  profile.rs                  订阅 → mihomo 配置：VeNet 接管端口/控制管道/模式/TUN/DNS 覆写，DIRECT → VeNet-Auto（VeNet-Core SOCKS5 + DIRECT 兜底），可选节点 dialer-proxy
+  subs.rs                     订阅：下载（UA clash.meta，读 subscription-userinfo）、校验、存 `<data>\mihomo\profiles`、更新/切换/删除、定时更新
   vnic.rs                     VeNet 虚拟网卡：动态加载 wintun.dll，创建/移除网卡（固定 GUID），删除驱动
   sysproxy.rs                 HKU\<SID> 或 HKCU 系统代理读写、逐字节备份恢复、用户目录
   mihomo.rs                   mihomo 控制接口客户端（命名管道 / TCP），切换策略组
   clash_script.rs             联动脚本生成；Clash Verge 全局 Script.js 注入与移除
 app/src-tauri/src/lib.rs      Tauri 命令（服务、UAC、控制文件、刷新代理设置）
+app/src-tauri/src/startup.rs  托盘、关闭到托盘、`--silent`、当前用户 Run 启动项
 app/src/                      Vue：layouts/MainLayout、views/*（概览/网卡/连接/日志/设置）、
                               components/TakeoverSwitch、settings/*、stores/*、composables/*
 scripts/dev.ps1, dev.cmd      调试启动脚本
@@ -178,6 +184,17 @@ scripts/dev.ps1, dev.cmd      调试启动脚本
 | POST | /clash/test | 检查 Clash 连接与策略组 |
 | GET | /clash/script?dialer= | 联动脚本文本 |
 | POST | /shutdown | 控制台模式正常退出（调试脚本使用） |
+| GET | /kernel | 内置内核：运行状态、设置、订阅列表 |
+| PUT | /kernel/settings | {mixed_port, allow_lan, mode, tun, dns, bond_direct, bond_nodes}，会按需重启 mihomo |
+| POST | /kernel/profiles | {name, url} 下载订阅，或 {name, content} 粘贴导入 |
+| POST | /kernel/profiles/{id}/{update\|activate\|delete} | 更新 / 切换 / 删除订阅 |
+| GET | /kernel/proxies | 策略组与节点（含最近延迟），按配置顺序 |
+| POST | /kernel/proxies/select | {group, name} |
+| POST | /kernel/delay | {name} 或 {group}：测延迟 → {名称: 毫秒}，0 为失败 |
+| PUT | /kernel/mode | {mode}：rule / global / direct，即时生效并保存 |
+| GET | /kernel/rules | 规则列表 |
+| GET | /kernel/connections | 内核连接 |
+| POST | /kernel/connections/close | {id?}，不带 id 关闭全部 |
 | GET | /vnic | 虚拟网卡状态（是否安装、是否存在、接口序号、驱动版本、DLL 路径） |
 | POST | /vnic/install | 创建虚拟网卡并记住（每次内核启动时重建） |
 | POST | /vnic/uninstall | 移除虚拟网卡；没有其他程序使用时删除 Wintun 驱动 |
@@ -218,8 +235,16 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | M2 剩余部分 | 未做：NotifyIpInterfaceChange 热插拔（目前是 3 秒轮询）、健康检查与加权调度、**按目标粘滞**（一致性哈希 + TTL） |
 | M3 分段下载器 `bond-get` | 未做 |
 | M4a 虚拟网卡安装/删除 | 完成：wintun 0.14.1 已在用户同意后下载到 `third_party/wintun`（哈希与签名已核对）；网卡页“VeNet 虚拟网卡”卡片 |
-| M4b TUN 接管（系统模式升级） | 未做：给网卡设地址和路由、用户态协议栈、DNS、与 Clash TUN 共存 |
+| M6a 内置内核基础 | 完成：mihomo v1.19.34（用户提供压缩包，哈希与 GitHub 发布一致）放在 `third_party/mihomo`（exe 不进 git）；“内置内核”接管模式（TUN 或系统代理）；订阅链接/粘贴导入/更新/切换/删除/定时更新；规则/全局/直连；混合端口；局域网连接；DNS 覆写；直连并线与节点并线；报错码 T401–T405、A601–A603；设置页“内置内核”卡片 |
+| M6b 代理面板 | 完成：“代理”页（策略组与节点、单个/整组测延迟、选择节点、规则列表、内核连接与关闭）；侧边栏与页头的规则/全局/直连即时切换（经控制接口，不重启 mihomo）；节点选择存入 mihomo 的 cache.db，重启后保留；报错码 A611、A612 |
+| M6c 启动行为 | 完成：托盘图标（显示 / 退出）；关闭窗口最小化到托盘（可关）；登录后自动打开（当前用户 `Run` 启动项，界面开关）；`--silent` 静默启动；单实例（再次打开时唤出已有窗口）；报错码 S302 |
+| M4b VeNet 自己的 TUN | **冻结**（见第 11 节决策 D1）：mihomo 的 TUN 已覆盖全局接管；`vnic.rs` 保留，可安装/删除，但不再扩展 |
 | M5 打包 | 未做：externalBin 打包 venet-core、NSIS |
+
+**已实测（2026-11-29 补充）**：
+- 真实 mihomo v1.19.34：`-t` 接受生成的配置（含 TUN、DNS 覆写、节点 dialer-proxy）；在作业对象中启动与停止；控制管道上的策略组读取、选择节点、规则、连接、关闭连接、模式即时切换（`panel::tests::live_panel_roundtrip`，自用测试管道和端口）；
+- 管理员权限判断修复后，用户在服务模式下成功创建 VeNet 虚拟网卡（Wintun 0.14，GUID 正确）；
+- 界面（调试内核 + 独立的临时数据目录，未开启接管）：设置页“内置内核”卡片显示 mihomo 版本、粘贴导入订阅、切换到内置内核模式后侧边栏出现规则/全局/直连并能保存；“代理”页在内核未运行时显示空状态。
 
 **已实测**（本机，控制台模式，只有 WLAN）：网卡筛选；绑定网卡出站；SOCKS5、HTTP、UDP 转发；按网卡解析 DNS；Tailscale 绕过；约 49 Mbps 吞吐；Clash 管道连接；系统模式与 Clash Verge 的确认弹窗（都取消，没有改动系统）；脚本在用户真实 Script.js 的**副本**上运行正确；调试脚本可以正常停止内核。
 
@@ -230,7 +255,9 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 - 系统模式实际写入并恢复系统代理；
 - 实际注入 Clash Verge 并重新加载后的联动；
 - 插上手机后两条线叠加；
-- Clash Mi 全部功能。
+- Clash Mi 全部功能；
+- **内置内核实际接管**（需要打开接管：系统代理或 TUN 会改动系统）：真实订阅下载、节点连通与测速、TUN 模式、局域网连接、DNS 覆写效果、直连并线与节点并线的实际吞吐；
+- 托盘、静默启动、开机自启（需要在 Tauri 窗口中操作，会写当前用户的 `Run` 启动项）。
 
 ## 9. 工作约定（用户明确要求）
 
@@ -244,12 +271,37 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 
 ## 10. 建议的下一步
 
-1. 请用户在真实环境验收第 8 节中“未实测”的各项，先装服务，再插手机。
+1. 请用户在真实环境验收第 8 节中“未实测”的各项：先在设置里“重新安装”服务（管理员权限判断已修复），再添加订阅、切到内置内核打开接管，最后插手机看两条线叠加。
 2. **M2**：
    - 按目标粘滞：同一域名或 IP 在 TTL 内固定走一条线，避免登录态、风控、校园网认证出问题；
    - 加权调度：按实时吞吐和活跃连接数；
    - 用 `NotifyIpInterfaceChange` / `NotifyUnicastIpAddressChange` 替代轮询；
    - 定期给每条线做出网健康检查。
-3. **M4b**：Wintun 网卡已能创建（`vnic.rs`，网卡随内核存在）。接下来做系统模式的 TUN 接管：Wintun 会话收发包，接 Rust 用户态协议栈；给网卡设地址和路由（改动前备份、关闭时恢复）；处理 DNS；复用 `proxy::connect` 和 `udp` 的出口逻辑。还要处理与 Clash TUN 共存：检测到时提示改用 Clash 模式。
-4. **M3** 分段下载器。
+3. **内置内核增强**（按价值排序）：实时流量与内存（mihomo `/traffic`、`/memory` 是流式接口，需在内核侧转成 WebSocket 事件）；规则集 / GeoIP 数据手动更新按钮；订阅的单独更新间隔设置（字段 `update_hours` 已有，界面未开放）；代理页节点筛选与按延迟排序。
+4. **M5 打包**：venet-core、mihomo.exe、wintun.dll 一起放进安装目录（Program Files，普通用户不可写）；NSIS 卸载时删除服务、`Run` 启动项与数据目录（可选）。
+5. **M3** 分段下载器。
+6. M4b（VeNet 自己的 TUN）只在 mihomo 的 TUN 无法满足时再恢复。
 5. **M5** 打包：把 venet-core 作为 sidecar，用 NSIS 安装，处理安装目录和服务路径。
+
+## 11. 决策记录（2026-11-29，用户授权“按推荐自行决定”）
+
+用户要求：后续分支由 Worker 按推荐方案自行决定、做到完成，并在交接时说明每个选择。以下是本轮的选择和理由，后来者如需推翻请先和用户确认。
+
+| 编号 | 问题 | 选择 | 理由 |
+|---|---|---|---|
+| D1 | 有了内置 mihomo，还要不要继续做 VeNet 自己的 TUN（M4b）？ | 冻结，不删除 | mihomo 的 TUN 成熟、已能全局接管；自研 TUN（用户态协议栈 + 路由 + DNS）工作量大且重复。`vnic.rs` 已能用、隔离良好，保留以备将来 |
+| D2 | Clash Verge / Clash Mi 联动模式保留吗？ | 保留 | 已实现并经过备份/还原加固；给继续使用原有 Clash 客户端的人留路；删除没有收益 |
+| D3 | 系统模式（不用 mihomo）保留吗？ | 保留，仍为默认 | 没有订阅时最轻量；首次使用不需要任何外部文件 |
+| D4 | mihomo 是“编译进去”还是子进程？ | 子进程（预编译 exe） | 不需要装 Go；崩溃不影响 VeNet 内核；许可为 MIT |
+| D5 | mihomo.exe（61 MB）进不进 git？ | 不进，README 记录来源和哈希 | 体积太大；可从 GitHub 发布页按哈希恢复。wintun.dll（420 KB）可以进 |
+| D6 | mihomo 控制接口用 TCP 端口还是命名管道？ | 命名管道 `\\.\pipe\venet-mihomo` + 随机 secret | 不占端口、不暴露到网络；界面只经 VeNet 内核访问 |
+| D7 | 规则/全局/直连的切换方式 | 经控制接口 `PATCH /configs` 即时生效，同时保存；`Kernel::adopt` 记录新配置避免重启 | 切换模式不应断开现有连接；设置页表单不再包含模式，避免保存时重启 mihomo |
+| D8 | 代理面板放在哪里 | 新增“代理”页（代理 / 规则 / 内核连接三个标签）；原“连接”页保留为 VeNet 并线连接 | 两类连接含义不同：mihomo 的连接看规则和节点，VeNet 的连接看走哪张网卡 |
+| D9 | 测速地址 | `https://www.gstatic.com/generate_204`，超时 5 秒 | 业界常用、走代理时可达；国内直连可能不通，因此 VeNet-Auto 的健康检查仍用 hicloud 地址 |
+| D10 | 订阅下载走哪条路 | 直接下载（系统路由），UA `clash.meta` | 让机场返回 Clash 格式；若需要代理才能访问，可先粘贴导入，开启后再更新 |
+| D11 | 订阅格式 | 只接受 Clash / mihomo YAML，拒绝 base64 节点列表并给出明确报错（A602） | 解析各种分享链接格式工作量大、容易出错；主流机场都提供 Clash 链接 |
+| D12 | 开机自启的实现 | 自己写当前用户 `Run` 启动项（Tauri 命令），不引入 autostart 插件 | 依赖少、行为透明；只有界面开关会写入，关掉即删除 |
+| D13 | 静默启动与关闭行为 | `--silent` 时窗口不显示只出托盘；关闭窗口默认最小化到托盘（可关）；单实例插件唤出已有窗口 | 代理类软件的通行做法；避免自启后再手动打开出现两个实例 |
+| D14 | 节点连接经 VeNet 并线（dialer-proxy）的默认值 | 默认关闭 | VeNet 入口出问题时节点会不可用；UDP 类节点依赖 VeNet 的 UDP 转发，先让用户按需开启 |
+| D15 | 调试时验证界面 | 用独立的临时数据目录运行调试内核，不打开接管 | 打开接管会改系统代理；`.dev-data` 里还记录着旧版对用户真实 Clash Verge 脚本的注入，启动它会改动该脚本 |
+

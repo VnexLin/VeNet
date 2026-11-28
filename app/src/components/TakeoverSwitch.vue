@@ -2,16 +2,36 @@
 // Global "接管网络" switch with the takeover mode next to it (sidebar).
 // Turning it on starts the core service when needed; the core then takes
 // over according to the saved mode.
-import { computed } from "vue";
-import { NSelect, NSwitch } from "naive-ui";
+import { computed, watch } from "vue";
+import { NRadioButton, NRadioGroup, NSelect, NSwitch, useMessage } from "naive-ui";
 import { MODE_OPTIONS, useTakeoverStore } from "@/stores/takeover";
 import { useServiceStore } from "@/stores/service";
 import { useTakeoverActions } from "@/composables/useTakeoverActions";
-import type { TakeoverMode } from "@/api/types";
+import type { ProxyMode, TakeoverMode } from "@/api/types";
+import { PROXY_MODE_TEXT, useKernelStore } from "@/stores/kernel";
+import { errorMessage } from "@/utils/format";
 
 const takeover = useTakeoverStore();
 const service = useServiceStore();
 const actions = useTakeoverActions();
+const kernel = useKernelStore();
+const message = useMessage();
+
+// Load the kernel's proxy mode whenever the built-in mode becomes active.
+watch(
+  () => [kernel.active, service.connected] as const,
+  ([a, c]) => a && c && void kernel.refresh(),
+  { immediate: true },
+);
+
+async function setProxyMode(m: ProxyMode) {
+  try {
+    await kernel.setMode(m);
+    message.success(`已切换到${PROXY_MODE_TEXT[m]}模式`);
+  } catch (e) {
+    message.error(errorMessage(e), { duration: 6000, closable: true });
+  }
+}
 
 const tone = computed(() => {
   const s = takeover.status;
@@ -34,6 +54,18 @@ const tone = computed(() => {
       :disabled="!service.connected"
       @update:value="(m: TakeoverMode) => actions.setMode(m)"
     />
+    <NRadioGroup
+      v-if="kernel.active"
+      class="proxy-mode"
+      size="small"
+      :value="kernel.mode"
+      :disabled="!service.connected || kernel.switching"
+      @update:value="setProxyMode"
+    >
+      <NRadioButton value="rule">规则</NRadioButton>
+      <NRadioButton value="global">全局</NRadioButton>
+      <NRadioButton value="direct">直连</NRadioButton>
+    </NRadioGroup>
     <div class="summary" :title="takeover.summary">{{ takeover.summary }}</div>
   </div>
 </template>
@@ -51,6 +83,14 @@ const tone = computed(() => {
 }
 .takeover.warn {
   border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+}
+.proxy-mode {
+  display: flex;
+  margin-top: 8px;
+}
+.proxy-mode :deep(.n-radio-button) {
+  flex: 1;
+  text-align: center;
 }
 .row {
   display: flex;

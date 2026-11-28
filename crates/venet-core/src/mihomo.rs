@@ -82,7 +82,7 @@ pub fn resolve_endpoint(controller: &str, prefixes: &[&str]) -> anyhow::Result<E
     Ok(Endpoint::Tcp(addr))
 }
 
-fn encode_segment(s: &str) -> String {
+pub fn encode_segment(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -169,6 +169,17 @@ async fn request(
     path: &str,
     body: Option<&str>,
 ) -> anyhow::Result<(u16, String)> {
+    request_with(ep, secret, method, path, body, TIMEOUT).await
+}
+
+async fn request_with(
+    ep: &Endpoint,
+    secret: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> anyhow::Result<(u16, String)> {
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAccept: application/json\r\n"
     );
@@ -193,7 +204,7 @@ async fn request(
             Endpoint::Pipe(p) => exchange(open_pipe(p).await?, req.as_bytes()).await,
         }
     };
-    let raw = tokio::time::timeout(TIMEOUT, fut)
+    let raw = tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| anyhow!("连接 Clash 控制接口超时（{ep}）"))?
         .with_context(|| format!("无法连接 Clash 控制接口（{ep}）"))?;
@@ -222,6 +233,36 @@ pub struct Client {
 }
 
 impl Client {
+    /// Controller of the bundled mihomo (named pipe + secret).
+    pub fn builtin(secret: &str) -> Self {
+        Self {
+            ep: Endpoint::Pipe(crate::kernel::CONTROLLER_PIPE.to_string()),
+            secret: secret.to_string(),
+            group: String::new(),
+        }
+    }
+
+    /// A controller on an explicit named pipe (tests).
+    #[cfg(test)]
+    pub fn pipe(path: &str, secret: &str) -> Self {
+        Self {
+            ep: Endpoint::Pipe(path.to_string()),
+            secret: secret.to_string(),
+            group: String::new(),
+        }
+    }
+
+    /// Any controller request; returns (status, body).
+    pub async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        timeout: Duration,
+    ) -> anyhow::Result<(u16, String)> {
+        request_with(&self.ep, &self.secret, method, path, body, timeout).await
+    }
+
     pub fn new(cfg: &ClashConfig, prefixes: &[&str]) -> anyhow::Result<Self> {
         Ok(Self {
             ep: resolve_endpoint(&cfg.controller, prefixes)?,

@@ -10,3 +10,6 @@ node_modules/
 /.dev-data
 /.pnpm-store
 /.pnpm-cache
+# mihomo binary (61 MB): see third_party/mihomo/README.md for source and hash
+/third_party/mihomo/mihomo.exe
+/mihomo-*.zip

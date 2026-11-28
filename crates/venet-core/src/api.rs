@@ -22,6 +22,15 @@
 //! - `GET /clash/script?dialer=`      — stand-alone link script (text)
 //! - `GET /takeover/preflight`        — conflicts to confirm before system mode
 //! - `POST /shutdown`                 — graceful stop (console mode only)
+//! - `GET /kernel`                    — bundled mihomo: status, settings, subscriptions
+//! - `PUT /kernel/settings`           — port, LAN, mode, TUN, DNS override, bonding
+//! - `POST /kernel/profiles`          — add a subscription ({name, url} or {name, content})
+//! - `POST /kernel/profiles/{id}/{update|activate|delete}`
+//! - `GET /kernel/proxies`            — proxy groups and nodes (with last latency)
+//! - `POST /kernel/proxies/select`    — {group, name}
+//! - `POST /kernel/delay`             — {name} or {group}: latency test → {name: ms}
+//! - `PUT /kernel/mode`               — {mode}: rule / global / direct, applied live
+//! - `GET /kernel/rules`, `GET /kernel/connections`, `POST /kernel/connections/close` {id?}
 //! - `GET /vnic`                      — VeNet's virtual adapter (Wintun)
 //! - `POST /vnic/install`             — create it (re-created on every start)
 //! - `POST /vnic/uninstall`           — remove it and, if unused, the Wintun driver
@@ -40,7 +49,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tower_http::cors::CorsLayer;
 use venet_common::api::{Event, Health, LogEntry};
@@ -298,6 +307,271 @@ async fn vnic_uninstall(
     .map(Json)
 }
 
+// ---------------------------------------------------------- 内置内核 ----
+
+#[derive(Serialize)]
+struct KernelView {
+    status: crate::kernel::KernelStatus,
+    mixed_port: u16,
+    allow_lan: bool,
+    mode: crate::profile::ProxyMode,
+    tun: bool,
+    dns: crate::profile::DnsOverride,
+    bond_direct: bool,
+    bond_nodes: bool,
+    profiles: Vec<crate::config::ProfileEntry>,
+    active: Option<String>,
+    /// TUN needs the service (administrator / SYSTEM).
+    can_tun: bool,
+}
+
+async fn kernel_view(state: &AppState) -> KernelView {
+    let k = state.adapters.config().kernel;
+    KernelView {
+        status: state.kernel.status().await,
+        mixed_port: k.mixed_port,
+        allow_lan: k.allow_lan,
+        mode: k.mode,
+        tun: k.tun,
+        dns: k.dns,
+        bond_direct: k.bond_direct,
+        bond_nodes: k.bond_nodes,
+        profiles: k.profiles,
+        active: k.active,
+        can_tun: state.elevated,
+    }
+}
+
+async fn kernel_get(State(state): State<Arc<AppState>>) -> Json<KernelView> {
+    Json(kernel_view(&state).await)
+}
+
+#[derive(Deserialize)]
+struct KernelSettingsBody {
+    mixed_port: u16,
+    allow_lan: bool,
+    mode: crate::profile::ProxyMode,
+    tun: bool,
+    dns: crate::profile::DnsOverride,
+    bond_direct: bool,
+    bond_nodes: bool,
+}
+
+async fn kernel_settings_put(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<KernelSettingsBody>,
+) -> Result<Json<KernelView>, ApiError> {
+    if b.mixed_port < 1024 {
+        return Err(ApiError::bad(errcode::A_PORT, "端口需在 1024–65535 之间"));
+    }
+    let cfg = state.adapters.config();
+    let control_port = state
+        .control
+        .listen
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok());
+    if b.mixed_port == cfg.proxy.port || Some(b.mixed_port) == control_port {
+        return Err(ApiError::bad(
+            errcode::A_PORT,
+            format!("端口 {} 已被 VeNet 自己使用，请换一个", b.mixed_port),
+        ));
+    }
+    if b.dns.enabled && b.dns.nameservers.iter().all(|s| s.trim().is_empty()) {
+        return Err(ApiError::bad(
+            errcode::A_BAD_REQUEST,
+            "启用 DNS 覆写时至少要填写一个 DNS 服务器",
+        ));
+    }
+    if !matches!(b.dns.enhanced_mode.as_str(), "fake-ip" | "redir-host") {
+        return Err(ApiError::bad(
+            errcode::A_BAD_REQUEST,
+            "DNS 模式只能是 fake-ip 或 redir-host",
+        ));
+    }
+    let m = state.adapters.clone();
+    blocking(move || {
+        m.update_config(|c| {
+            let k = &mut c.kernel;
+            k.mixed_port = b.mixed_port;
+            k.allow_lan = b.allow_lan;
+            k.mode = b.mode;
+            k.tun = b.tun;
+            k.dns = crate::profile::DnsOverride {
+                nameservers: clean_list(b.dns.nameservers),
+                default_nameservers: clean_list(b.dns.default_nameservers),
+                ..b.dns
+            };
+            k.bond_direct = b.bond_direct;
+            k.bond_nodes = b.bond_nodes;
+        })
+    })
+    .await?;
+    state.takeover.apply().await;
+    Ok(Json(kernel_view(&state).await))
+}
+
+fn clean_list(v: Vec<String>) -> Vec<String> {
+    v.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct ProfileAddBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+async fn kernel_profile_add(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<ProfileAddBody>,
+) -> Result<Json<KernelView>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || crate::subs::add(&m, &b.name, b.url.as_deref(), b.content.as_deref())).await?;
+    state.takeover.apply().await;
+    Ok(Json(kernel_view(&state).await))
+}
+
+async fn kernel_profile_action(
+    State(state): State<Arc<AppState>>,
+    Path((id, action)): Path<(String, String)>,
+) -> Result<Json<KernelView>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || match action.as_str() {
+        "update" => crate::subs::update(&m, &id).map(|_| ()),
+        "activate" => crate::subs::activate(&m, &id),
+        "delete" => crate::subs::remove(&m, &id),
+        _ => Err(Coded::new(errcode::A_BAD_REQUEST, format!("未知操作 {action}")).into()),
+    })
+    .await?;
+    state.takeover.apply().await;
+    Ok(Json(kernel_view(&state).await))
+}
+
+// ---------------------------------------------------------- 代理面板 ----
+
+/// Client for the bundled mihomo's controller, or VN-A611 when it is not running.
+async fn panel(state: &AppState) -> Result<(crate::mihomo::Client, String), ApiError> {
+    let config = state.kernel.running_config().await;
+    let secret = state.adapters.config().kernel.secret;
+    let c = crate::panel::client(&secret, config.is_some()).map_err(bad_request)?;
+    Ok((c, config.unwrap_or_default()))
+}
+
+async fn panel_proxies(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::panel::ProxiesView>, ApiError> {
+    let (c, config) = panel(&state).await?;
+    crate::panel::proxies(&c, &config)
+        .await
+        .map(Json)
+        .map_err(bad_request)
+}
+
+#[derive(Deserialize)]
+struct SelectBody {
+    group: String,
+    name: String,
+}
+
+async fn panel_select(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<SelectBody>,
+) -> Result<StatusCode, ApiError> {
+    let (c, _) = panel(&state).await?;
+    crate::panel::select(&c, &b.group, &b.name)
+        .await
+        .map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct DelayBody {
+    /// One node, or…
+    #[serde(default)]
+    name: Option<String>,
+    /// …every member of a group.
+    #[serde(default)]
+    group: Option<String>,
+}
+
+/// `{name: delay_ms}`; 0 = failed.
+async fn panel_delay(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<DelayBody>,
+) -> Result<Json<std::collections::HashMap<String, u32>>, ApiError> {
+    let (c, _) = panel(&state).await?;
+    let out = match (b.name, b.group) {
+        (Some(n), _) => {
+            let d = crate::panel::delay(&c, &n).await.map_err(bad_request)?;
+            std::iter::once((n, d)).collect()
+        }
+        (None, Some(g)) => crate::panel::group_delay(&c, &g)
+            .await
+            .map_err(bad_request)?,
+        _ => return Err(ApiError::bad(errcode::A_BAD_REQUEST, "需要 name 或 group")),
+    };
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct ModeOnlyBody {
+    mode: crate::profile::ProxyMode,
+}
+
+async fn panel_mode(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<ModeOnlyBody>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .takeover
+        .set_kernel_mode(b.mode)
+        .await
+        .map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn panel_rules(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::panel::Rule>>, ApiError> {
+    let (c, _) = panel(&state).await?;
+    crate::panel::rules(&c).await.map(Json).map_err(bad_request)
+}
+
+async fn panel_connections(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::panel::ConnsView>, ApiError> {
+    let (c, _) = panel(&state).await?;
+    crate::panel::connections(&c)
+        .await
+        .map(Json)
+        .map_err(bad_request)
+}
+
+#[derive(Deserialize)]
+struct CloseBody {
+    /// `None` closes every connection.
+    #[serde(default)]
+    id: Option<String>,
+}
+
+async fn panel_close(
+    State(state): State<Arc<AppState>>,
+    Json(b): Json<CloseBody>,
+) -> Result<StatusCode, ApiError> {
+    let (c, _) = panel(&state).await?;
+    crate::panel::close(&c, b.id.as_deref())
+        .await
+        .map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Graceful stop of a console-mode core (used by scripts/dev.ps1). The
 /// service is stopped through the SCM instead.
 async fn shutdown(State(state): State<Arc<AppState>>) -> Result<StatusCode, ApiError> {
@@ -422,6 +696,20 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/clash/script", get(clash_script_get))
         .route("/api/v1/takeover/preflight", get(takeover_preflight))
         .route("/api/v1/shutdown", post(shutdown))
+        .route("/api/v1/kernel", get(kernel_get))
+        .route("/api/v1/kernel/settings", put(kernel_settings_put))
+        .route("/api/v1/kernel/profiles", post(kernel_profile_add))
+        .route(
+            "/api/v1/kernel/profiles/{id}/{action}",
+            post(kernel_profile_action),
+        )
+        .route("/api/v1/kernel/proxies", get(panel_proxies))
+        .route("/api/v1/kernel/proxies/select", post(panel_select))
+        .route("/api/v1/kernel/delay", post(panel_delay))
+        .route("/api/v1/kernel/mode", put(panel_mode))
+        .route("/api/v1/kernel/rules", get(panel_rules))
+        .route("/api/v1/kernel/connections", get(panel_connections))
+        .route("/api/v1/kernel/connections/close", post(panel_close))
         .route("/api/v1/vnic", get(vnic_get))
         .route("/api/v1/vnic/install", post(vnic_install))
         .route("/api/v1/vnic/uninstall", post(vnic_uninstall))

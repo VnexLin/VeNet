@@ -8,7 +8,7 @@
              关闭 Tauri 窗口或按 Ctrl+C 后，脚本会请求内核正常退出（恢复系统代理、把 Clash 切回 DIRECT）。
     web     同上，但不启动 Tauri，只启动 Vite，并在浏览器中打开已带令牌的调试页面。
     core    只编译并在当前窗口运行内核（调试日志），Ctrl+C 正常退出。
-    service 不启动控制台内核，Tauri 开发窗口连接已安装的 VeNet 服务（使用 %ProgramData%\VeNet）。
+    service 编译内核（服务未运行时），不启动控制台内核，Tauri 开发窗口连接已安装的 VeNet 服务（使用 %ProgramData%\VeNet）。
 
   控制台模式的数据都放在项目内的 .dev-data，不修改任何全局设置；
   环境变量只对本脚本启动的进程生效。控制台内核没有管理员权限，不能调整跃点数。
@@ -37,6 +37,7 @@ $DataDir = Join-Path $Root '.dev-data'
 $CoreExe = Join-Path $Root 'target\debug\venet-core.exe'
 $AppDir = Join-Path $Root 'app'
 $ControlPort = 47821
+$VitePort = 1420
 
 # 本进程访问 127.0.0.1 时不走系统代理（只影响本脚本进程）
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
@@ -97,8 +98,26 @@ if ($Mode -eq 'service') {
     }
 }
 
+# 前端开发服务器（Vite，端口 1420）只能有一个：常见于另一个 dev.cmd 窗口还开着。
+# Vite 同样会拒绝启动，但它的报错不说明是谁占用，这里提前给出进程信息。
+if ($Mode -ne 'core') {
+    $vite = Get-NetTCPConnection -LocalPort $VitePort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $vite) {
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($vite.OwningProcess)" -ErrorAction SilentlyContinue
+        $what = if ($p) { "$($p.Name)（PID $($p.ProcessId)）：$($p.CommandLine)" } else { "PID $($vite.OwningProcess)" }
+        Stop-WithError "前端端口 $VitePort 已被占用：$what`n通常是另一个 dev.cmd 窗口还在运行，请先关闭它（在那个窗口按 Ctrl+C），再重新运行。"
+    }
+}
+
 # ---- 编译内核 ---------------------------------------------------------------
-if (-not $NoBuild -and $Mode -ne 'service') {
+# service 模式也要编译：界面安装服务时用的就是 target\debug\venet-core.exe。
+# 服务运行时这个文件被锁定，无法覆盖，此时跳过并提示。
+$buildCore = -not $NoBuild
+if ($buildCore -and $Mode -eq 'service' -and $serviceState -eq 'Running') {
+    Write-Warn '服务正在运行，venet-core.exe 被锁定，跳过编译内核。要使用新代码，请先在界面中停止服务，再重新运行本脚本，然后在设置里点“重新安装”。'
+    $buildCore = $false
+}
+if ($buildCore) {
     Write-Step '编译内核（cargo build -p venet-core）'
     Push-Location $Root
     try {

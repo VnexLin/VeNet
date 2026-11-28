@@ -15,6 +15,7 @@ export const EFFECTIVE_TEXT = {
   off: "未接管",
   clash: "经 Clash 联动接管",
   system_proxy: "经系统代理接管",
+  kernel: "内置内核接管中",
   blocked: "未能接管",
 } as const;
 
@@ -22,6 +23,7 @@ export const MODE_TEXT: Record<TakeoverMode, string> = {
   system: "系统模式",
   clash_verge: "Clash Verge",
   clash_mi: "Clash Mi",
+  builtin: "内置内核",
 };
 
 export const MODE_OPTIONS = (Object.keys(MODE_TEXT) as TakeoverMode[]).map((value) => ({ value, label: MODE_TEXT[value] }));

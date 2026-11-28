@@ -44,6 +44,8 @@ pub struct AppState {
     pub outbounds: Arc<OutboundSet>,
     pub conns: Arc<ConnTable>,
     pub takeover: Takeover,
+    /// Bundled mihomo ("内置内核").
+    pub kernel: Arc<crate::kernel::Kernel>,
     /// VeNet's own virtual adapter (Wintun).
     pub vnic: Arc<crate::vnic::Vnic>,
     pub stats: watch::Receiver<StatsSnapshot>,
@@ -114,6 +116,7 @@ pub async fn serve(
         resolver: Resolver::new(),
         conns: conns.clone(),
     })));
+    let kernel = Arc::new(crate::kernel::Kernel::new());
     let (stats_tx, stats_rx) = watch::channel(StatsSnapshot::default());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let state = Arc::new(AppState {
@@ -124,7 +127,8 @@ pub async fn serve(
         adapters: adapters.clone(),
         outbounds: outbounds.clone(),
         conns,
-        takeover: Takeover::new(adapters.clone(), entry),
+        takeover: Takeover::new(adapters.clone(), entry, kernel.clone()),
+        kernel,
         vnic: Arc::new(crate::vnic::Vnic::new(venet_common::security::is_elevated())),
         stats: stats_rx,
         shutdown: shutdown_rx,
@@ -183,6 +187,34 @@ pub async fn serve(
                     Ok(Err(e)) => tracing::debug!("网卡巡检失败：{e:#}"),
                     Err(e) => tracing::warn!("网卡巡检任务异常：{e}"),
                     Ok(Ok(())) => {}
+                }
+            }
+        });
+    }
+
+    // Built-in kernel: refresh subscriptions whose update interval has passed.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30 * 60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let m = st.adapters.clone();
+                let changed = tokio::task::spawn_blocking(move || {
+                    let mut changed = false;
+                    for id in crate::subs::due(&m) {
+                        match crate::subs::update(&m, &id) {
+                            Ok(_) => changed = true,
+                            Err(e) => tracing::warn!("自动更新订阅失败：{e:#}"),
+                        }
+                    }
+                    changed
+                })
+                .await
+                .unwrap_or(false);
+                if changed {
+                    st.takeover.apply().await;
                 }
             }
         });

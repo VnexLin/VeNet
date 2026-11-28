@@ -45,5 +45,19 @@ export const controlEndpoint = (): Promise<ControlEndpoint> => {
   const dev = devEndpoint();
   return dev ? Promise.resolve(dev) : call<ControlEndpoint>("control_endpoint");
 };
+export interface AutostartState {
+  enabled: boolean;
+  silent: boolean;
+  command: string | null;
+  matches_this_exe: boolean;
+}
+
+/** Launch at login (per-user Run key); `silent` starts with the tray icon only. */
+export const autostartGet = () => call<AutostartState>("autostart_get");
+export const autostartSet = (enabled: boolean, silent: boolean) => call<AutostartState>("autostart_set", { enabled, silent });
+/** Closing the window hides VeNet to the tray instead of quitting. */
+export const setCloseToTray = (enabled: boolean): Promise<void> =>
+  inTauri ? call<void>("set_close_to_tray", { enabled }) : Promise.resolve();
+
 /** Makes running programs re-read the Windows proxy settings (no-op outside the app). */
 export const refreshSystemProxy = (): Promise<void> => (inTauri ? call<void>("refresh_system_proxy") : Promise.resolve());

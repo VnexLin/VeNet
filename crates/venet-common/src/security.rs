@@ -79,11 +79,13 @@ fn token_information<T>(class: TOKEN_INFORMATION_CLASS) -> windows::core::Result
         let bytes = (len as usize).max(std::mem::size_of::<T>());
         // u64 storage keeps the returned structure correctly aligned.
         let mut buf = vec![0u64; bytes.div_ceil(8)];
+        // Pass the exact size: fixed-size classes such as TokenElevation fail
+        // with ERROR_BAD_LENGTH when the length is larger than the structure.
         GetTokenInformation(
             token.0,
             class,
             Some(buf.as_mut_ptr().cast()),
-            (buf.len() * 8) as u32,
+            bytes as u32,
             &mut len,
         )?;
         Ok(buf)
@@ -169,6 +171,13 @@ mod tests {
         assert!(!is_valid_sid_string("S-1"));
         assert!(!is_valid_sid_string("S-1-5--1"));
         assert!(!is_valid_sid_string("X-1-5-18"));
+    }
+
+    #[test]
+    fn elevation_query_succeeds() {
+        // is_elevated() reports "not elevated" on any query error, so the
+        // query itself must work (the test runs unelevated or elevated alike).
+        token_information::<TOKEN_ELEVATION>(TokenElevation).unwrap();
     }
 
     #[test]

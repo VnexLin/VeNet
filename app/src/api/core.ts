@@ -13,6 +13,12 @@ import type {
   TakeoverMode,
   TakeoverStatus,
   VnicStatus,
+  KernelSettings,
+  KernelView,
+  PanelConns,
+  PanelRule,
+  ProxiesView,
+  ProxyMode,
 } from "./types";
 import { CodedError, GUI_CODES } from "@/utils/errors";
 
@@ -20,6 +26,18 @@ export class CoreClient {
   constructor(readonly endpoint: ControlEndpoint) {}
 
   private async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown, timeoutMs = 4000): Promise<T> {
+    const res = await this.send(method, path, body, timeoutMs);
+    return (await res.json()) as T;
+  }
+
+  /** For endpoints that answer 204 No Content. */
+  private async requestEmpty(method: "POST" | "PUT", path: string, body?: unknown, timeoutMs = 8000): Promise<void> {
+    const res = await this.send(method, path, body, timeoutMs);
+    // Drain the (empty) body so the request completes cleanly.
+    await res.arrayBuffer().catch(() => undefined);
+  }
+
+  private async send(method: "GET" | "POST" | "PUT", path: string, body: unknown, timeoutMs: number): Promise<Response> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.endpoint.token}` };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     let res: Response;
@@ -47,7 +65,7 @@ export class CoreClient {
       }
       throw new CodedError(code, msg);
     }
-    return (await res.json()) as T;
+    return res;
   }
 
   health(): Promise<Health> {
@@ -80,6 +98,54 @@ export class CoreClient {
 
   connections(): Promise<ConnView[]> {
     return this.request("GET", "/api/v1/connections");
+  }
+
+  kernel(): Promise<KernelView> {
+    return this.request("GET", "/api/v1/kernel", undefined, 8000);
+  }
+
+  /** Applying settings may restart mihomo. */
+  setKernelSettings(s: KernelSettings): Promise<KernelView> {
+    return this.request("PUT", "/api/v1/kernel/settings", s, 30000);
+  }
+
+  /** Downloads the subscription (up to 30 s on the core side). */
+  addProfile(name: string, url: string | null, content: string | null): Promise<KernelView> {
+    return this.request("POST", "/api/v1/kernel/profiles", { name, url, content }, 45000);
+  }
+
+  profileAction(id: string, action: "update" | "activate" | "delete"): Promise<KernelView> {
+    return this.request("POST", `/api/v1/kernel/profiles/${encodeURIComponent(id)}/${action}`, {}, 45000);
+  }
+
+  panelProxies(): Promise<ProxiesView> {
+    return this.request("GET", "/api/v1/kernel/proxies", undefined, 8000);
+  }
+
+  panelSelect(group: string, name: string): Promise<void> {
+    return this.requestEmpty("POST", "/api/v1/kernel/proxies/select", { group, name });
+  }
+
+  /** Latency of one node or of every member of a group: {name: ms}, 0 = failed. */
+  panelDelay(target: { name: string } | { group: string }): Promise<Record<string, number>> {
+    return this.request("POST", "/api/v1/kernel/delay", target, 15000);
+  }
+
+  setProxyMode(mode: ProxyMode): Promise<void> {
+    return this.requestEmpty("PUT", "/api/v1/kernel/mode", { mode });
+  }
+
+  panelRules(): Promise<PanelRule[]> {
+    return this.request("GET", "/api/v1/kernel/rules", undefined, 8000);
+  }
+
+  panelConnections(): Promise<PanelConns> {
+    return this.request("GET", "/api/v1/kernel/connections");
+  }
+
+  /** Closes one connection, or all when `id` is omitted. */
+  panelClose(id?: string): Promise<void> {
+    return this.requestEmpty("POST", "/api/v1/kernel/connections/close", id ? { id } : {});
   }
 
   vnic(): Promise<VnicStatus> {

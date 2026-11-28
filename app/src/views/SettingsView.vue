@@ -5,6 +5,8 @@ import PageHeader from "@/components/PageHeader.vue";
 import StatusDot from "@/components/StatusDot.vue";
 import TakeoverSettings from "@/components/settings/TakeoverSettings.vue";
 import ClashSettings from "@/components/settings/ClashSettings.vue";
+import KernelSettings from "@/components/settings/KernelSettings.vue";
+import StartupSettings from "@/components/settings/StartupSettings.vue";
 import { useServiceStore } from "@/stores/service";
 import { usePrefsStore } from "@/stores/prefs";
 import { useServiceActions } from "@/composables/useServiceActions";
@@ -50,6 +52,7 @@ const debugCore = computed(() => service.connected && service.health?.mode === "
   <div>
     <PageHeader title="设置" />
     <TakeoverSettings />
+    <KernelSettings />
 
     <section class="card section">
       <div class="section-head">
@@ -111,6 +114,7 @@ const debugCore = computed(() => service.connected && service.health?.mode === "
     </section>
 
     <ClashSettings />
+    <StartupSettings />
 
     <section class="card section">
       <div class="section-head">

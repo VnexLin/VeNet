@@ -93,8 +93,8 @@ export interface ConnView {
   down: number;
 }
 
-export type TakeoverMode = "system" | "clash_verge" | "clash_mi";
-export type Effective = "off" | "clash" | "system_proxy" | "blocked";
+export type TakeoverMode = "system" | "clash_verge" | "clash_mi" | "builtin";
+export type Effective = "off" | "clash" | "system_proxy" | "kernel" | "blocked";
 
 export interface EntryStatus {
   listen: string | null;
@@ -240,6 +240,112 @@ export interface AdaptersView {
   default_route: DefaultRoute | null;
   can_change_metric: boolean;
   scanned_at_ms: number;
+}
+
+/** Bundled mihomo ("内置内核"), GET /api/v1/kernel. */
+export type ProxyMode = "rule" | "global" | "direct";
+
+export interface DnsOverride {
+  enabled: boolean;
+  enhanced_mode: "fake-ip" | "redir-host";
+  nameservers: string[];
+  default_nameservers: string[];
+  ipv6: boolean;
+}
+
+export interface SubscriptionUsage {
+  upload: number;
+  download: number;
+  total: number;
+  /** Unix seconds; 0 = no expiry. */
+  expire: number;
+}
+
+export interface ProfileEntry {
+  id: string;
+  name: string;
+  url: string | null;
+  updated_ms: number;
+  usage: SubscriptionUsage | null;
+  update_hours: number;
+}
+
+export interface KernelStatus {
+  exe_found: boolean;
+  exe_path: string | null;
+  version: string | null;
+  running: boolean;
+  pid: number | null;
+  uptime_secs: number | null;
+  recent_restarts: number;
+  last_exit: string | null;
+}
+
+export interface KernelSettings {
+  mixed_port: number;
+  allow_lan: boolean;
+  mode: ProxyMode;
+  tun: boolean;
+  dns: DnsOverride;
+  bond_direct: boolean;
+  bond_nodes: boolean;
+}
+
+export interface KernelView extends KernelSettings {
+  status: KernelStatus;
+  profiles: ProfileEntry[];
+  active: string | null;
+  can_tun: boolean;
+}
+
+/** Proxy panel (bundled mihomo), GET /api/v1/kernel/proxies. */
+export interface PanelMember {
+  name: string;
+  /** Shadowsocks, Vmess, Selector, URLTest, Direct, ... */
+  type: string;
+  /** Last latency test in ms; 0 = failed; null = never tested. */
+  delay: number | null;
+  udp: boolean;
+  /** For a member that is itself a group. */
+  now: string | null;
+}
+
+export interface PanelGroup {
+  name: string;
+  type: string;
+  now: string | null;
+  selectable: boolean;
+  members: PanelMember[];
+}
+
+export interface ProxiesView {
+  mode: ProxyMode;
+  groups: PanelGroup[];
+}
+
+export interface PanelRule {
+  type: string;
+  payload: string;
+  proxy: string;
+}
+
+export interface PanelConn {
+  id: string;
+  network: string;
+  target: string;
+  process: string;
+  chains: string[];
+  rule: string;
+  upload: number;
+  download: number;
+  /** RFC 3339 */
+  start: string;
+}
+
+export interface PanelConns {
+  upload_total: number;
+  download_total: number;
+  connections: PanelConn[];
 }
 
 /** VeNet's own virtual adapter (Wintun), GET /api/v1/vnic. */
