@@ -60,6 +60,17 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 - “出网检测”会把 socket 绑定到该网卡（`IP_UNICAST_IF`），向 223.5.5.5:53 / 119.29.29.29:53 发起 TCP 握手，不依赖 Windows 的“无法访问 internet”判断，也不受代理 TUN 影响。
 - “生成 Mihomo 配置”（M0 原型）：按已注册网卡生成 `direct` 出站、每张网卡各复制一份代理节点，以及 `consistent-hashing` 负载均衡组和规则。生成结果只在界面中显示，不写入任何文件。
 
+## SOCKS5 并线入口（M1）
+
+- 在“设置 → SOCKS5 代理入口”打开开关（默认 `127.0.0.1:10810`，只允许回环地址，无认证）。
+- 每个新连接按轮询分配到一张在线的已注册网卡，出站绑定网卡（`IP_UNICAST_IF`），连接失败会自动换下一张网卡重试；没有可用网卡时走系统默认路由。
+- 域名用所选网卡自己的 DNS 解析（失败时回落 223.5.5.5 / 119.29.29.29），查询同样绑定网卡，不会拿到代理 TUN 的 fake-ip。客户端请使用“由代理解析域名”（`socks5h`）。
+- 本机、局域网和链路本地地址不参与并线，直接走系统路由。
+- 每个连接的出口会写进日志；概览页显示每条线路的实时速率曲线，连接页列出活跃连接。
+- 暂不支持 UDP（UDP ASSOCIATE 会返回“命令不支持”），浏览器的 QUIC 会自动回落到 TCP。
+
+验证叠加：注册两张网卡后，用多线程下载器（如 aria2c `-x 8 --all-proxy=socks5://127.0.0.1:10810`）下载大文件，连接页里两个出口都应有连接，概览页总速率接近两条线之和。
+
 ## 控制接口
 
 全部在 `/api/v1` 下，需要 `Authorization: Bearer <token>`（WebSocket 用 `?token=`）：
@@ -73,6 +84,10 @@ $env:VENET_DATA_DIR = "$PWD\.dev-data"; pnpm --dir app tauri dev
 | POST | `/adapters/register` | `{guid, manage_metric, target_metric?}` |
 | POST | `/adapters/{id}/unregister` | 取消注册并恢复跃点数 |
 | POST | `/adapters/probe` | `{guid}`：绑定该网卡做出网检测 |
+| GET | `/connections` | 活跃连接 |
+| GET / PUT | `/proxy` | SOCKS5 入口状态 / `{enabled, listen}` |
+
+WebSocket 事件：`hello`、`heartbeat`、`log`、`stats`（每秒一次，含每个出口的上下行速率）。
 
 ## 内核命令行
 

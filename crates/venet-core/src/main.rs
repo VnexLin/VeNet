@@ -11,10 +11,14 @@
 mod adapters;
 mod api;
 mod config;
+mod conntrack;
 mod dialer;
+mod dns;
 mod install;
 mod logging;
 mod netif;
+mod outbound;
+mod proxy;
 mod runtime;
 mod service;
 

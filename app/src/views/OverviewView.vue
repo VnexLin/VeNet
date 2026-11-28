@@ -7,28 +7,36 @@ import PageHeader from "@/components/PageHeader.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import ServiceCallout from "@/components/ServiceCallout.vue";
 import StatusDot from "@/components/StatusDot.vue";
+import RateChart from "@/components/RateChart.vue";
 import { useServiceStore } from "@/stores/service";
 import { useAdaptersPolling } from "@/stores/adapters";
-import { formatUptime } from "@/utils/format";
+import { useStatsStore } from "@/stores/stats";
+import { formatBytes, formatRate, formatUptime } from "@/utils/format";
 import { KIND_ICON, KIND_LABEL } from "@/utils/adapters";
 
 const service = useServiceStore();
 const adapters = useAdaptersPolling();
+const stats = useStatsStore();
 const router = useRouter();
 
 const registered = computed(() => adapters.view?.registered ?? []);
+const rateOf = (id: string) => stats.latest?.outbounds.find((o) => o.id === id);
+const direct = computed(() => rateOf("direct"));
 
-// Traffic figures come with the scheduler (M1); until then show "—" instead of made-up numbers.
-const tiles = computed(() => [
-  { label: "下载速率", icon: ArrowDown, value: "—" },
-  { label: "上传速率", icon: ArrowUp, value: "—" },
-  { label: "活跃连接", icon: Cable, value: "—" },
-  {
-    label: "在线线路",
-    icon: Network,
-    value: adapters.view ? `${adapters.onlineRegistered.length} / ${registered.value.length}` : "—",
-  },
-]);
+const tiles = computed(() => {
+  const s = stats.latest;
+  const live = service.connected && s;
+  return [
+    { label: "下载速率", icon: ArrowDown, value: live ? formatRate(s.down_bps) : "—" },
+    { label: "上传速率", icon: ArrowUp, value: live ? formatRate(s.up_bps) : "—" },
+    { label: "活跃连接", icon: Cable, value: live ? String(s.active) : "—" },
+    {
+      label: "在线线路",
+      icon: Network,
+      value: adapters.view ? `${adapters.onlineRegistered.length} / ${registered.value.length}` : "—",
+    },
+  ];
+});
 
 const core = computed(() => {
   const h = service.health;
@@ -45,7 +53,7 @@ const core = computed(() => {
 
 <template>
   <div>
-    <PageHeader title="概览" description="两条线路的实时状态与总体流量" />
+    <PageHeader title="概览" description="各条线路的实时状态与总体流量" />
     <ServiceCallout />
 
     <section class="tiles">
@@ -61,19 +69,39 @@ const core = computed(() => {
     <section class="grid">
       <div class="card panel">
         <div class="panel-head">
-          <h2 class="card-title">线路</h2>
-          <NButton v-if="registered.length" size="tiny" quaternary @click="router.push('/adapters')">管理</NButton>
+          <h2 class="card-title">线路下载速率 <span class="muted sub">近 60 秒</span></h2>
+          <NButton v-if="registered.length" size="tiny" quaternary @click="router.push('/adapters')">管理网卡</NButton>
         </div>
-        <div v-if="registered.length" class="lines">
-          <div v-for="r in registered" :key="r.id" class="line">
-            <component :is="KIND_ICON[r.kind]" :size="16" :stroke-width="1.8" class="line-icon" />
-            <span class="line-name">{{ r.current?.name ?? r.display_name }}</span>
-            <span class="muted line-kind">{{ KIND_LABEL[r.kind] }}</span>
-            <StatusDot :tone="r.current?.up ? 'ok' : 'idle'" />
-            <span class="line-state">{{ r.current?.up ? "在线" : "离线" }}</span>
+        <template v-if="registered.length">
+          <RateChart v-if="service.connected" />
+          <div class="lines">
+            <div v-for="r in registered" :key="r.id" class="line">
+              <component :is="KIND_ICON[r.kind]" :size="16" :stroke-width="1.8" class="line-icon" />
+              <span class="line-name">{{ r.current?.name ?? r.display_name }}</span>
+              <span class="muted line-kind">{{ KIND_LABEL[r.kind] }}</span>
+              <span class="line-rate">
+                <ArrowDown :size="12" /> {{ formatRate(rateOf(r.id)?.down_bps ?? 0) }}
+                <ArrowUp :size="12" /> {{ formatRate(rateOf(r.id)?.up_bps ?? 0) }}
+              </span>
+              <span class="muted line-total">{{ rateOf(r.id)?.active ?? 0 }} 个连接 · 共 {{ formatBytes((rateOf(r.id)?.down_total ?? 0) + (rateOf(r.id)?.up_total ?? 0)) }}</span>
+              <span class="line-state">
+                <StatusDot :tone="r.current?.up ? 'ok' : 'idle'" />
+                {{ r.current?.up ? "在线" : "离线" }}
+              </span>
+            </div>
+            <div v-if="direct" class="line">
+              <Network :size="16" :stroke-width="1.8" class="line-icon muted" />
+              <span class="line-name">系统默认路由</span>
+              <span class="muted line-kind">没有可用出口或本地地址时使用</span>
+              <span class="line-rate">
+                <ArrowDown :size="12" /> {{ formatRate(direct.down_bps) }}
+                <ArrowUp :size="12" /> {{ formatRate(direct.up_bps) }}
+              </span>
+              <span class="muted line-total">{{ direct.active }} 个连接</span>
+              <span />
+            </div>
           </div>
-          <div class="muted lines-note">实时速率曲线将在调度器（M1）接入后显示。</div>
-        </div>
+        </template>
         <EmptyState
           v-else
           :icon="Network"
@@ -124,7 +152,7 @@ const core = computed(() => {
 
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr);
   gap: 14px;
 }
 .panel {
@@ -135,7 +163,53 @@ const core = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 10px;
+}
+.sub {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+.lines {
+  margin-top: 8px;
+}
+.line {
+  display: grid;
+  grid-template-columns: 20px auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 2px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.line-icon {
+  color: var(--accent);
+}
+.line-name {
+  font-weight: 600;
+}
+.line-kind {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.line-total {
+  font-size: 12px;
+}
+.line-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
 }
 
 .kv {
@@ -153,41 +227,12 @@ dd {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.lines {
-  margin-top: 10px;
-}
-.line {
-  display: grid;
-  grid-template-columns: 20px auto 1fr auto auto;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
-}
-.line-icon {
-  color: var(--accent);
-}
-.line-name {
-  font-weight: 600;
-}
-.line-kind {
-  font-size: 12px;
-}
-.line-state {
-  font-size: 12px;
-  color: var(--text-2);
-}
-.lines-note {
-  margin-top: 14px;
-  font-size: 12px;
-}
 .placeholder {
   padding: 40px 0;
   text-align: center;
 }
 
-@media (max-width: 1000px) {
+@media (max-width: 1100px) {
   .tiles {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

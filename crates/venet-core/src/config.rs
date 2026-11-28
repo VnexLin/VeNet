@@ -17,6 +17,42 @@ pub struct CoreConfig {
     /// offline; retried whenever it shows up again.
     #[serde(default)]
     pub pending_restores: Vec<MetricChange>,
+    #[serde(default)]
+    pub proxy: ProxyConfig,
+}
+
+/// Local proxy entry point (SOCKS5). Off until the user turns it on.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyConfig {
+    pub enabled: bool,
+    /// Loopback only: the entry has no authentication.
+    pub listen: String,
+}
+
+pub const DEFAULT_PROXY_LISTEN: &str = "127.0.0.1:10810";
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: DEFAULT_PROXY_LISTEN.to_string(),
+        }
+    }
+}
+
+impl ProxyConfig {
+    pub fn validate(&self) -> anyhow::Result<std::net::SocketAddr> {
+        let addr: std::net::SocketAddr = self.listen.trim().parse().map_err(|_| {
+            anyhow::anyhow!("监听地址格式应为 IP:端口，例如 {DEFAULT_PROXY_LISTEN}")
+        })?;
+        if !addr.ip().is_loopback() {
+            anyhow::bail!("代理入口没有认证，只允许监听本机回环地址（127.0.0.1 或 ::1）");
+        }
+        if addr.port() == 0 {
+            anyhow::bail!("端口不能为 0");
+        }
+        Ok(addr)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

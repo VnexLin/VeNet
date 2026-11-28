@@ -56,7 +56,47 @@ export interface LogEntry {
 export type CoreEvent =
   | { type: "hello"; version: string; pid: number }
   | { type: "heartbeat"; uptime_secs: number }
-  | ({ type: "log" } & LogEntry);
+  | ({ type: "log" } & LogEntry)
+  | ({ type: "stats" } & StatsSnapshot);
+
+export interface OutboundRate {
+  /** Registration id, or "direct" for the system-route fallback. */
+  id: string;
+  name: string;
+  up_bps: number;
+  down_bps: number;
+  up_total: number;
+  down_total: number;
+  active: number;
+  available: boolean;
+}
+
+export interface StatsSnapshot {
+  ts_ms: number;
+  up_bps: number;
+  down_bps: number;
+  active: number;
+  outbounds: OutboundRate[];
+}
+
+export interface ConnView {
+  id: number;
+  client: string;
+  target: string;
+  remote: string;
+  outbound_id: string;
+  outbound_name: string;
+  started_ms: number;
+  up: number;
+  down: number;
+}
+
+export interface ProxyStatus {
+  enabled: boolean;
+  listen: string;
+  running: boolean;
+  error: string | null;
+}
 
 // ---- adapters (crates/venet-core/src/adapters.rs, netif/*) ----
 

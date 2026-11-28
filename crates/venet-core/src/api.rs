@@ -12,6 +12,8 @@
 //! - `POST /adapters/register`        — `{guid, manage_metric, target_metric?}`
 //! - `POST /adapters/{id}/unregister` — unregister and restore metrics
 //! - `POST /adapters/probe`           — `{guid}`: TCP probe through that adapter
+//! - `GET /connections`               — live proxied connections
+//! - `GET /proxy`, `PUT /proxy`       — SOCKS5 entry status / `{enabled, listen}`
 //!
 //! Errors are `{"error": "..."}` with status 400 (request) or 500 (internal).
 
@@ -31,9 +33,12 @@ use tower_http::cors::CorsLayer;
 use venet_common::api::{Event, Health, LogEntry};
 
 use crate::adapters::{self, ActionResult, AdaptersView};
+use crate::config::ProxyConfig;
+use crate::conntrack::ConnView;
 use crate::dialer::{self, ProbeResult};
 use crate::logging;
 use crate::netif::discover;
+use crate::proxy::ProxyStatus;
 use crate::runtime::AppState;
 
 /// Error body for failed requests.
@@ -75,18 +80,53 @@ async fn adapters_register(
     State(state): State<Arc<AppState>>,
     Json(body): Json<RegisterBody>,
 ) -> Result<Json<ActionResult>, ApiError> {
-    let m = state.adapters.clone();
-    blocking(move || m.register(&body.guid, body.manage_metric, body.target_metric))
-        .await
-        .map(Json)
+    let st = state.clone();
+    blocking(move || {
+        let r = st
+            .adapters
+            .register(&body.guid, body.manage_metric, body.target_metric)?;
+        st.refresh_outbounds_blocking()?;
+        Ok(r)
+    })
+    .await
+    .map(Json)
 }
 
 async fn adapters_unregister(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<ActionResult>, ApiError> {
+    let st = state.clone();
+    blocking(move || {
+        let r = st.adapters.unregister(&id)?;
+        st.refresh_outbounds_blocking()?;
+        Ok(r)
+    })
+    .await
+    .map(Json)
+}
+
+async fn connections(State(state): State<Arc<AppState>>) -> Json<Vec<ConnView>> {
+    Json(state.conns.list())
+}
+
+async fn proxy_get(State(state): State<Arc<AppState>>) -> Json<ProxyStatus> {
+    Json(state.proxy.status().await)
+}
+
+async fn proxy_put(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProxyConfig>,
+) -> Result<Json<ProxyStatus>, ApiError> {
+    let cfg = ProxyConfig {
+        enabled: body.enabled,
+        listen: body.listen.trim().to_string(),
+    };
+    cfg.validate().map_err(bad_request)?;
     let m = state.adapters.clone();
-    blocking(move || m.unregister(&id)).await.map(Json)
+    let saved = cfg.clone();
+    blocking(move || m.set_proxy_config(saved)).await?;
+    Ok(Json(state.proxy.apply(&cfg).await))
 }
 
 #[derive(Deserialize)]
@@ -141,6 +181,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/adapters/{id}/unregister",
             post(adapters_unregister),
         )
+        .route("/api/v1/connections", get(connections))
+        .route("/api/v1/proxy", get(proxy_get).put(proxy_put))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         // CORS wraps auth, so preflight requests are answered without a token.
         .layer(cors)
@@ -217,6 +259,7 @@ async fn send_event(socket: &mut WebSocket, event: &Event) -> bool {
 async fn ws_session(mut socket: WebSocket, state: Arc<AppState>) {
     tracing::debug!("控制台 WebSocket 已连接");
     let mut logs = logging::hub().subscribe();
+    let mut stats = state.stats.clone();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -236,6 +279,11 @@ async fn ws_session(mut socket: WebSocket, state: Arc<AppState>) {
             _ = heartbeat.tick() => {
                 let ev = Event::Heartbeat { uptime_secs: state.started.elapsed().as_secs() };
                 if !send_event(&mut socket, &ev).await { break; }
+            }
+            changed = stats.changed() => {
+                if changed.is_err() { break; }
+                let snap = stats.borrow_and_update().clone();
+                if !send_event(&mut socket, &Event::Stats(snap)).await { break; }
             }
             entry = logs.recv() => match entry {
                 Ok(entry) => if !send_event(&mut socket, &Event::Log(entry)).await { break; },

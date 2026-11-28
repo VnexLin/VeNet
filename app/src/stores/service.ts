@@ -6,6 +6,7 @@ import { CoreClient } from "@/api/core";
 import type { CommandResult, Health, ServiceStatus } from "@/api/types";
 import { errorMessage } from "@/utils/format";
 import { useLogsStore } from "./logs";
+import { useStatsStore } from "./stats";
 
 const POLL_MS = 2000;
 /** No heartbeat for this long means the connection is dead. */
@@ -73,7 +74,11 @@ export const useServiceStore = defineStore("service", () => {
       const c = new CoreClient(await tauri.controlEndpoint());
       const h = await c.health();
       const logs = useLogsStore();
-      if (lastPid !== null && lastPid !== h.pid) logs.reset();
+      const stats = useStatsStore();
+      if (lastPid !== null && lastPid !== h.pid) {
+        logs.reset();
+        stats.reset();
+      }
       lastPid = h.pid;
 
       lastBeat = Date.now();
@@ -82,6 +87,7 @@ export const useServiceStore = defineStore("service", () => {
           lastBeat = Date.now();
           if (ev.type === "heartbeat" && health.value) health.value = { ...health.value, uptime_secs: ev.uptime_secs };
           else if (ev.type === "log") logs.push(ev);
+          else if (ev.type === "stats") stats.push(ev);
         },
         () => dropConnection("与内核的连接已断开"),
       );

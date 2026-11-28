@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { NAlert, NButton, NRadioButton, NRadioGroup, NTag } from "naive-ui";
 import PageHeader from "@/components/PageHeader.vue";
 import StatusDot from "@/components/StatusDot.vue";
+import ProxySettings from "@/components/ProxySettings.vue";
 import { useServiceStore } from "@/stores/service";
 import { usePrefsStore } from "@/stores/prefs";
 import { useServiceActions } from "@/composables/useServiceActions";
@@ -101,6 +102,8 @@ const canStop = computed(() => service.state === "running");
         </template>
       </div>
     </section>
+
+    <ProxySettings />
 
     <section class="card section">
       <div class="section-head">

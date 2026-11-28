@@ -194,6 +194,26 @@ impl AdapterManager {
         cfg.save(&self.path)
     }
 
+    /// Registrations paired with the interface each is currently bound to.
+    pub fn bound(&self, adapters: &[AdapterInfo]) -> Vec<(RegisteredAdapter, AdapterInfo)> {
+        let cfg = self.lock();
+        bindings(&cfg, adapters)
+            .into_iter()
+            .zip(&cfg.adapters)
+            .filter_map(|(b, reg)| b.map(|j| (reg.clone(), adapters[j].clone())))
+            .collect()
+    }
+
+    pub fn proxy_config(&self) -> crate::config::ProxyConfig {
+        self.lock().proxy.clone()
+    }
+
+    pub fn set_proxy_config(&self, proxy: crate::config::ProxyConfig) -> anyhow::Result<()> {
+        let mut cfg = self.lock();
+        cfg.proxy = proxy;
+        self.save(&cfg)
+    }
+
     /// Re-identifies registrations, applies pending metric changes and retries
     /// pending restores. Called periodically and before every view.
     pub fn reconcile(&self) -> anyhow::Result<Vec<AdapterInfo>> {

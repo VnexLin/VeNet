@@ -8,7 +8,14 @@ use tokio::net::TcpListener;
 use venet_common::control::{ControlError, ControlInfo};
 use venet_common::{DEFAULT_CONTROL_LISTEN, paths};
 
+use tokio::sync::watch;
+use venet_common::api::StatsSnapshot;
+
 use crate::adapters::AdapterManager;
+use crate::conntrack::ConnTable;
+use crate::dns::Resolver;
+use crate::outbound::OutboundSet;
+use crate::proxy::{ProxyController, ProxyCtx};
 use crate::{api, logging};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +40,19 @@ pub struct AppState {
     pub control: ControlInfo,
     pub elevated: bool,
     pub adapters: Arc<AdapterManager>,
+    pub outbounds: Arc<OutboundSet>,
+    pub conns: Arc<ConnTable>,
+    pub proxy: ProxyController,
+    pub stats: watch::Receiver<StatsSnapshot>,
+}
+
+impl AppState {
+    /// Re-scans adapters and rebuilds the exit list (blocking Win32 work).
+    pub fn refresh_outbounds_blocking(&self) -> anyhow::Result<()> {
+        let adapters = self.adapters.reconcile()?;
+        self.outbounds.update(&self.adapters.bound(&adapters));
+        Ok(())
+    }
 }
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
@@ -76,25 +96,64 @@ pub async fn serve(
         .await
         .with_context(|| format!("控制接口无法监听 {}（端口可能被占用）", control.listen))?;
     let adapters = Arc::new(AdapterManager::load()?);
+    let outbounds = Arc::new(OutboundSet::new());
+    let conns = Arc::new(ConnTable::new());
+    let proxy = ProxyController::new(Arc::new(ProxyCtx {
+        outbounds: outbounds.clone(),
+        resolver: Resolver::new(),
+        conns: conns.clone(),
+    }));
+    let (stats_tx, stats_rx) = watch::channel(StatsSnapshot::default());
     let state = Arc::new(AppState {
         started: Instant::now(),
         mode,
         control,
         elevated: venet_common::security::is_elevated(),
         adapters: adapters.clone(),
+        outbounds: outbounds.clone(),
+        conns,
+        proxy,
+        stats: stats_rx,
     });
-    // Re-identify re-plugged adapters, keep metrics applied and retry pending
-    // restores. Polling for now; NotifyIpInterfaceChange arrives in M2.
+
+    // Initial exit list before the proxy accepts connections.
+    {
+        let st = state.clone();
+        if let Ok(Err(e)) =
+            tokio::task::spawn_blocking(move || st.refresh_outbounds_blocking()).await
+        {
+            tracing::warn!("初次扫描网卡失败：{e:#}");
+        }
+    }
+    state.proxy.apply(&adapters.proxy_config()).await;
+
+    // Re-identify re-plugged adapters, keep metrics applied, retry pending
+    // restores and rebuild the exit list. Polling for now; NotifyIpInterfaceChange arrives in M2.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(RECONCILE_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let s = st.clone();
+                match tokio::task::spawn_blocking(move || s.refresh_outbounds_blocking()).await {
+                    Ok(Err(e)) => tracing::debug!("网卡巡检失败：{e:#}"),
+                    Err(e) => tracing::warn!("网卡巡检任务异常：{e}"),
+                    Ok(Ok(())) => {}
+                }
+            }
+        });
+    }
+
+    // Traffic rates once per second.
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(RECONCILE_INTERVAL);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            let m = adapters.clone();
-            match tokio::task::spawn_blocking(move || m.reconcile()).await {
-                Ok(Err(e)) => tracing::debug!("网卡巡检失败：{e:#}"),
-                Err(e) => tracing::warn!("网卡巡检任务异常：{e}"),
-                Ok(Ok(_)) => {}
+            if stats_tx.send(outbounds.sample()).is_err() {
+                return;
             }
         }
     });

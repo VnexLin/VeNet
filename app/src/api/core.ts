@@ -2,17 +2,19 @@
 import type {
   ActionResult,
   AdaptersView,
+  ConnView,
   ControlEndpoint,
   CoreEvent,
   Health,
   LogEntry,
   ProbeResult,
+  ProxyStatus,
 } from "./types";
 
 export class CoreClient {
   constructor(readonly endpoint: ControlEndpoint) {}
 
-  private async request<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 4000): Promise<T> {
+  private async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown, timeoutMs = 4000): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.endpoint.token}` };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(this.endpoint.base_url + path, {
@@ -61,6 +63,18 @@ export class CoreClient {
 
   probe(guid: string): Promise<ProbeResult> {
     return this.request("POST", "/api/v1/adapters/probe", { guid }, 10000);
+  }
+
+  connections(): Promise<ConnView[]> {
+    return this.request("GET", "/api/v1/connections");
+  }
+
+  proxy(): Promise<ProxyStatus> {
+    return this.request("GET", "/api/v1/proxy");
+  }
+
+  setProxy(enabled: boolean, listen: string): Promise<ProxyStatus> {
+    return this.request("PUT", "/api/v1/proxy", { enabled, listen }, 8000);
   }
 
   /** Opens the event stream. `onClose` fires once, whatever the reason. */

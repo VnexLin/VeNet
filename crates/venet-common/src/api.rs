@@ -44,6 +44,32 @@ pub enum Event {
         uptime_secs: u64,
     },
     Log(LogEntry),
+    /// Traffic rates, sent once per second while the core runs.
+    Stats(StatsSnapshot),
+}
+
+/// Per-exit traffic over the last sampling interval.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OutboundRate {
+    /// Registration id, or `direct` for the system-route fallback.
+    pub id: String,
+    pub name: String,
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub up_total: u64,
+    pub down_total: u64,
+    pub active: u64,
+    /// Whether the scheduler currently uses this exit.
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StatsSnapshot {
+    pub ts_ms: u64,
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub active: u64,
+    pub outbounds: Vec<OutboundRate>,
 }
 
 /// Result written by elevated one-shot commands (`install`, `uninstall`) to the
