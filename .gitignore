@@ -1,0 +1,12 @@
+/target
+node_modules/
+/app/dist
+/app/src-tauri/gen/schemas
+*.log
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+/.dev-data
+/.pnpm-store
+/.pnpm-cache

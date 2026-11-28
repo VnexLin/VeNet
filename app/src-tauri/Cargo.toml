@@ -1,0 +1,24 @@
+[package]
+name = "venet-app"
+description = "VeNet desktop GUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "venet_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "VeNet"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tauri = "2"
+venet-common = { version = "0.1.0", path = "../../crates/venet-common" }
+
+[build-dependencies]
+tauri-build = "2"

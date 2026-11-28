@@ -1,0 +1,4 @@
+# Keep pnpm's package store and metadata cache inside the project folder
+# (no writes to the user-level pnpm store).
+storeDir: ../.pnpm-store
+cacheDir: ../.pnpm-cache
