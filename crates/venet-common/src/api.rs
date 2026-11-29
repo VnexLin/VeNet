@@ -61,6 +61,13 @@ pub struct OutboundRate {
     pub active: u64,
     /// Whether the scheduler currently uses this exit.
     pub available: bool,
+    /// The last reachability probe through this exit succeeded (or none failed yet).
+    #[serde(default = "yes")]
+    pub healthy: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

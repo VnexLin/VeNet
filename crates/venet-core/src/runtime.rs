@@ -67,6 +67,8 @@ impl AppState {
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(3);
 const TAKEOVER_INTERVAL: Duration = Duration::from_secs(10);
+/// Reachability probe of every exit (one TCP handshake per exit).
+const HEALTH_INTERVAL: Duration = Duration::from_secs(15);
 /// Upper bound for draining HTTP connections on shutdown.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
@@ -216,6 +218,22 @@ pub async fn serve(
                 if changed {
                     st.takeover.apply().await;
                 }
+            }
+        });
+    }
+
+    // Probe every exit periodically, and at once when the exit list changes.
+    {
+        let ob = outbounds.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(HEALTH_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = ob.changed() => {}
+                }
+                ob.probe_all().await;
             }
         });
     }

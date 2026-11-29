@@ -3,6 +3,8 @@
 //! Every destination ("flow" = client address + target, i.e. one 5-tuple)
 //! gets its own UDP socket bound to the exit chosen when the flow starts, and
 //! sticks to it for its lifetime, so QUIC / games / voice keep one path.
+//! Exception: when the exit fails its reachability probe while another exit
+//! works, the flow is closed and the next datagram reopens it elsewhere.
 //! The association ends when the client closes the TCP control connection.
 
 use std::collections::HashMap;
@@ -18,7 +20,7 @@ use tokio::task::JoinHandle;
 use super::{ProxyCtx, Target, bypass, socks5};
 use crate::conntrack::{ConnGuard, ConnInfo, ConnTable, now_ms};
 use crate::dialer::pin_to_interface;
-use crate::outbound::{Counters, DIRECT_ID};
+use crate::outbound::{Counters, DIRECT_ID, Health};
 
 const FLOW_IDLE: Duration = Duration::from_secs(60);
 const MAX_FLOWS: usize = 512;
@@ -30,6 +32,8 @@ struct Flow<'a> {
     last: Instant,
     task: JoinHandle<()>,
     counters: Arc<Counters>,
+    /// `None` for flows on the system route.
+    health: Option<Arc<Health>>,
     guard: ConnGuard<'a>,
 }
 
@@ -59,7 +63,7 @@ async fn bind_unpinned(v6: bool) -> std::io::Result<UdpSocket> {
 async fn open_socket(
     ctx: &ProxyCtx,
     target: &Target,
-) -> Result<(UdpSocket, SocketAddr, String, String, Arc<Counters>), String> {
+) -> Result<(UdpSocket, SocketAddr, String, String, Arc<Counters>, Option<Arc<Health>>), String> {
     let direct = || {
         (
             DIRECT_ID.to_string(),
@@ -75,7 +79,7 @@ async fn open_socket(
             .await
             .map_err(|e| e.to_string())?;
         let (id, name, c) = direct();
-        return Ok((s, *a, id, name, c));
+        return Ok((s, *a, id, name, c, None));
     }
 
     let order = ctx.outbounds.pick_order();
@@ -92,7 +96,7 @@ async fn open_socket(
             .await
             .map_err(|e| e.to_string())?;
         let (id, name, c) = direct();
-        return Ok((s, addr, id, name, c));
+        return Ok((s, addr, id, name, c, None));
     }
 
     let mut last = String::from("没有可用出口");
@@ -102,6 +106,7 @@ async fn open_socket(
             Target::Domain(h, p) => match ctx.resolver.resolve_v4(&ob, h).await {
                 Ok(v) => SocketAddr::new(v[0].into(), *p),
                 Err(e) => {
+                    ctx.outbounds.suspect(&ob);
                     last = format!("经 {} 解析失败：{e}", ob.name);
                     continue;
                 }
@@ -134,6 +139,7 @@ async fn open_socket(
             ob.id.clone(),
             ob.name.clone(),
             ob.counters.clone(),
+            Some(ob.health.clone()),
         ));
     }
     Err(last)
@@ -147,7 +153,7 @@ async fn open_flow<'a>(
     relay: Arc<UdpSocket>,
     client: SocketAddr,
 ) -> Result<Flow<'a>, String> {
-    let (sock, remote, ob_id, ob_name, counters) = open_socket(ctx, target).await?;
+    let (sock, remote, ob_id, ob_name, counters, health) = open_socket(ctx, target).await?;
     let sock = Arc::new(sock);
     let guard = conns.insert(ConnInfo {
         id: conns.next_id(),
@@ -190,6 +196,7 @@ async fn open_flow<'a>(
         last: Instant::now(),
         task,
         counters,
+        health,
         guard,
     })
 }
@@ -231,7 +238,13 @@ pub async fn associate(ctx: &ProxyCtx, mut control: TcpStream, peer: SocketAddr,
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             },
-            _ = sweep.tick() => flows.retain(|_, f| f.last.elapsed() < FLOW_IDLE),
+            _ = sweep.tick() => {
+                let migrate = ctx.outbounds.any_up();
+                flows.retain(|_, f| {
+                    f.last.elapsed() < FLOW_IDLE
+                        && !(migrate && f.health.as_ref().is_some_and(|h| !h.is_up()))
+                });
+            }
             r = relay.recv_from(&mut buf) => {
                 let (n, from) = match r {
                     Ok(x) => x,

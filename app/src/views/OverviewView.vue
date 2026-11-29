@@ -22,6 +22,12 @@ const router = useRouter();
 const registered = computed(() => adapters.view?.registered ?? []);
 const rateOf = (id: string) => stats.latest?.outbounds.find((o) => o.id === id);
 const direct = computed(() => rateOf("direct"));
+/** Online adapters whose reachability probe fails are shown as "无法出网". */
+function lineState(r: { id: string; current?: { up: boolean } | null }) {
+  if (!r.current?.up) return { tone: "idle" as const, text: "离线" };
+  if (rateOf(r.id)?.healthy === false) return { tone: "warn" as const, text: "无法出网" };
+  return { tone: "ok" as const, text: "在线" };
+}
 
 const tiles = computed(() => {
   const s = stats.latest;
@@ -85,8 +91,8 @@ const core = computed(() => {
               </span>
               <span class="muted line-total">{{ rateOf(r.id)?.active ?? 0 }} 个连接 · 共 {{ formatBytes((rateOf(r.id)?.down_total ?? 0) + (rateOf(r.id)?.up_total ?? 0)) }}</span>
               <span class="line-state">
-                <StatusDot :tone="r.current?.up ? 'ok' : 'idle'" />
-                {{ r.current?.up ? "在线" : "离线" }}
+                <StatusDot :tone="lineState(r).tone" />
+                {{ lineState(r).text }}
               </span>
             </div>
             <div v-if="direct" class="line">

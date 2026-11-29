@@ -71,6 +71,8 @@ export interface OutboundRate {
   down_total: number;
   active: number;
   available: boolean;
+  /** The last reachability probe through this exit succeeded. */
+  healthy: boolean;
 }
 
 export interface StatsSnapshot {

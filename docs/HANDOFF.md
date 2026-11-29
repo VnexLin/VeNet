@@ -138,6 +138,7 @@ scripts/dev.ps1, dev.cmd      调试启动脚本
 
 ### 5.3 调度与出站
 - 每个新连接按轮询选网卡，失败依次换下一张。UDP 按流固定出口。
+- **出口健康**（outbound.rs `Health`）：每 15 秒及出口列表变化时，经每张出口网卡做 TCP 探测（`dialer::probe`，223.5.5.5:53 / 119.29.29.29:53）；连接超时、网络/主机不可达或 DNS 失败时 3 秒内重新探测（拒绝连接不算）；连接成功立即恢复。`pick_order` 先轮询可用出口，再接探测失败的出口作为最后兜底。UDP 流所在出口探测失败且有其他可用出口时，在 10 秒清理时关闭该流，下一个数据包换出口重建。`OutboundRate.healthy` 供概览页显示“无法出网”。
 - 域名用所选网卡自己的 DNS 解析（失败时回落 223.5.5.5 / 119.29.29.29），查询同样绑定网卡，因此不会拿到 TUN 的 fake-ip（198.18.x）。
 - **不参与并线、直接走系统路由的目标**：回环、私有、链路本地地址，以及路由表通过更具体路由送往其他网卡的地址（`routed_elsewhere`，例如 Tailscale 100.64/10、VPN 网段）。这是拿用户真实的 Clash 规则测试时发现并修复的。
 - 实测：经 WLAN 单连接约 49 Mbps（单设备限速上限）；绑定网卡后可以绕过 Mihomo TUN 直接出网。
@@ -244,7 +245,7 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | M0 网卡发现、注册、跃点数 | 完成（原 M0 的 mihomo 配置生成已被 Clash 联动取代） |
 | M1 SOCKS5 + 轮询 + 中继 | 完成 |
 | 接管开关与模式、HTTP 入口、UDP、系统代理、Clash Verge 注入 | 完成 |
-| M2 剩余部分 | 未做：NotifyIpInterfaceChange 热插拔（目前是 3 秒轮询）、健康检查与加权调度、**按目标粘滞**（一致性哈希 + TTL） |
+| M2 剩余部分 | 出口健康检查与故障转移已完成（2026-11-29）。未做：NotifyIpInterfaceChange 热插拔（目前是 3 秒轮询）、加权调度、**按目标粘滞**（一致性哈希 + TTL） |
 | M3 分段下载器 `bond-get` | 未做 |
 | M4a 虚拟网卡安装/删除 | 完成：wintun 0.14.1 已在用户同意后下载到 `third_party/wintun`（哈希与签名已核对）；网卡页“VeNet 虚拟网卡”卡片 |
 | M6a 内置内核基础 | 完成：mihomo v1.19.34（用户提供压缩包，哈希与 GitHub 发布一致）放在 `third_party/mihomo`（exe 不进 git）；“内置内核”接管模式（TUN 或系统代理）；订阅链接/粘贴导入/更新/切换/删除/定时更新；规则/全局/直连；混合端口；局域网连接；DNS 覆写；直连并线与节点并线；报错码 T401–T405、A601–A603；设置页“内置内核”卡片 |
@@ -296,7 +297,6 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
    - 按目标粘滞：同一域名或 IP 在 TTL 内固定走一条线，避免登录态、风控、校园网认证出问题；
    - 加权调度：按实时吞吐和活跃连接数；
    - 用 `NotifyIpInterfaceChange` / `NotifyUnicastIpAddressChange` 替代轮询；
-   - 定期给每条线做出网健康检查。
 3. **内置内核增强**（按价值排序）：实时流量与内存（mihomo `/traffic`、`/memory` 是流式接口，需在内核侧转成 WebSocket 事件）；规则集 / GeoIP 数据手动更新按钮；订阅的单独更新间隔设置（字段 `update_hours` 已有，界面未开放）；代理页节点筛选与按延迟排序。
 4. **安装包实机验收**：在干净的系统上安装 → 装服务 → 升级安装（服务应自动停止再启动）→ 卸载（应删除服务并还原系统代理、跃点数、Clash Verge 脚本、虚拟网卡）。代码签名未做（安装时 SmartScreen 会提示未知发布者）。
 4a. 订阅页可加：订阅单独的更新间隔（字段已有）、链接订阅经代理更新、规则集（rule-providers）查看与更新。

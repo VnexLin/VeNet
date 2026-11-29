@@ -137,7 +137,15 @@ async fn connect_direct(target: &Target) -> Result<Connected, ConnectError> {
     Err(last)
 }
 
-/// Picks exits round-robin and fails over to the next exit on error.
+/// Errors that may mean the exit itself is cut off (a refused connection
+/// proves the path works, so it does not count).
+fn path_failure(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), TimedOut | NetworkUnreachable | HostUnreachable | AddrNotAvailable)
+}
+
+/// Picks exits round-robin (working exits first) and fails over to the next
+/// exit on error.
 async fn connect(ctx: &ProxyCtx, id: u64, target: &Target) -> Result<Connected, ConnectError> {
     if let Target::Ip(a) = target
         && bypass(a.ip())
@@ -177,6 +185,7 @@ async fn connect(ctx: &ProxyCtx, id: u64, target: &Target) -> Result<Connected, 
                     });
                 }
                 Err(e) => {
+                    ctx.outbounds.suspect(&ob);
                     tracing::debug!("#{id} 经 {} 解析 {target} 失败：{e}", ob.name);
                     last = ConnectError {
                         rep: socks5::REP_HOST_UNREACHABLE,
@@ -196,6 +205,7 @@ async fn connect(ctx: &ProxyCtx, id: u64, target: &Target) -> Result<Connected, 
             };
             match dialer::connect_tcp(local, if_index, addr, CONNECT_TIMEOUT).await {
                 Ok(stream) => {
+                    ctx.outbounds.confirm(&ob);
                     return Ok(Connected {
                         stream,
                         outbound: Some(ob),
@@ -203,6 +213,9 @@ async fn connect(ctx: &ProxyCtx, id: u64, target: &Target) -> Result<Connected, 
                     });
                 }
                 Err(e) => {
+                    if path_failure(&e) {
+                        ctx.outbounds.suspect(&ob);
+                    }
                     tracing::debug!("#{id} 经 {} 连接 {addr} 失败：{e}，尝试下一个", ob.name);
                     last = ConnectError {
                         rep: socks5::rep_for(&e),
