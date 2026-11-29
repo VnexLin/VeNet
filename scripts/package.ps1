@@ -39,7 +39,7 @@ VeNet $Version（便携版，Windows x64）
 文件
   VeNet.exe        界面（普通权限运行）
   venet-core.exe   内核，安装为 Windows 服务 VeNetCore（SYSTEM）
-  mihomo.exe       内置代理内核 mihomo v1.19.34（MIT 许可）
+  mihomo.exe       内置代理内核 mihomo v1.19.34（GPL-3.0，未修改的官方构建，源码见 https://github.com/MetaCubeX/mihomo/tree/v1.19.34）
   wintun.dll       Wintun 0.14.1（WireGuard LLC，用于 VeNet 虚拟网卡）
   licenses\        第三方许可证
   SHA256SUMS.txt   各文件的 SHA-256

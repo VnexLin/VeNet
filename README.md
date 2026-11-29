@@ -72,7 +72,7 @@ pnpm --dir app install
 
 ## 第三方组件
 
-- [mihomo](https://github.com/MetaCubeX/mihomo)（MIT）
+- [mihomo](https://github.com/MetaCubeX/mihomo)（GPL-3.0）：未修改的官方构建，作为独立进程运行；对应源码见 [v1.19.34](https://github.com/MetaCubeX/mihomo/tree/v1.19.34)
 - [Wintun](https://www.wintun.net/)（WireGuard LLC）
 
 许可证文本随发布包附在 `licenses/` 目录中。

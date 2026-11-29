@@ -313,7 +313,7 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | D1 | 有了内置 mihomo，还要不要继续做 VeNet 自己的 TUN（M4b）？ | 冻结，不删除 | mihomo 的 TUN 成熟、已能全局接管；自研 TUN（用户态协议栈 + 路由 + DNS）工作量大且重复。`vnic.rs` 已能用、隔离良好，保留以备将来 |
 | D2 | Clash Verge / Clash Mi 联动模式保留吗？ | 保留 | 已实现并经过备份/还原加固；给继续使用原有 Clash 客户端的人留路；删除没有收益 |
 | D3 | 系统模式（不用 mihomo）保留吗？ | 保留，仍为默认 | 没有订阅时最轻量；首次使用不需要任何外部文件 |
-| D4 | mihomo 是“编译进去”还是子进程？ | 子进程（预编译 exe） | 不需要装 Go；崩溃不影响 VeNet 内核；许可为 MIT |
+| D4 | mihomo 是“编译进去”还是子进程？ | 子进程（预编译 exe） | 不需要装 Go；崩溃不影响 VeNet 内核；许可为 **GPL-3.0**（早先误记为 MIT），以独立进程分发未修改的官方构建，需附带许可证并指明对应源码 |
 | D5 | mihomo.exe（61 MB）进不进 git？ | 不进，README 记录来源和哈希 | 体积太大；可从 GitHub 发布页按哈希恢复。wintun.dll（420 KB）可以进 |
 | D6 | mihomo 控制接口用 TCP 端口还是命名管道？ | 命名管道 `\\.\pipe\venet-mihomo` + 随机 secret | 不占端口、不暴露到网络；界面只经 VeNet 内核访问 |
 | D7 | 规则/全局/直连的切换方式 | 经控制接口 `PATCH /configs` 即时生效，同时保存；`Kernel::adopt` 记录新配置避免重启 | 切换模式不应断开现有连接；设置页表单不再包含模式，避免保存时重启 mihomo |
