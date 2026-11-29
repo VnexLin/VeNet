@@ -1,6 +1,6 @@
 //! Proxy panel for the bundled mihomo: proxy groups and nodes, selection,
 //! latency tests, rules and connections. Everything goes through mihomo's
-//! controller on the named pipe (`kernel::CONTROLLER_PIPE`); the GUI never
+//! controller on the named pipe (`kernel::controller_pipe()`); the GUI never
 //! talks to mihomo directly.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ const SHORT: Duration = Duration::from_secs(5);
 fn not_running() -> anyhow::Error {
     Coded::new(
         errcode::A_KERNEL_NOT_RUNNING,
-        "内置内核没有运行。请在“接管网络”中选择「内置内核」模式并打开接管",
+        "内置内核没有运行。把接管模式切到「内置内核」并添加订阅后，它会自动启动（不打开接管时为待机）",
     )
     .into()
 }

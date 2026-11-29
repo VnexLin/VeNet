@@ -151,6 +151,8 @@ export interface TakeoverStatus {
   clash: ClashState;
   sysproxy: SysProxyState;
   verge: VergeState | null;
+  /** Takeover off, built-in mode: mihomo runs for the proxy panel only. */
+  kernel_standby: boolean;
   clash_settings: ClashSettings;
 }
 

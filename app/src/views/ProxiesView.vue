@@ -22,6 +22,9 @@ import EmptyState from "@/components/EmptyState.vue";
 import ServiceCallout from "@/components/ServiceCallout.vue";
 import { useServiceStore } from "@/stores/service";
 import { PROXY_MODE_TEXT, useKernelStore } from "@/stores/kernel";
+import { MODE_TEXT, useTakeoverStore } from "@/stores/takeover";
+import { useTakeoverActions } from "@/composables/useTakeoverActions";
+import { formatProblem } from "@/utils/errors";
 import type { PanelConn, PanelGroup, PanelMember, PanelRule, ProxiesView, ProxyMode } from "@/api/types";
 import { errorMessage, formatBytes, formatDuration } from "@/utils/format";
 
@@ -42,6 +45,25 @@ const collapsed = reactive<Record<string, boolean>>({});
 const selecting = ref<string | null>(null);
 
 const notRunning = computed(() => error.value?.includes("VN-A611") ?? false);
+const takeover = useTakeoverStore();
+const takeoverActions = useTakeoverActions();
+/** Why mihomo is not running: another mode, no subscription, or a start problem. */
+const idleReason = computed<"mode" | "profile" | "starting">(() => {
+  if (!kernel.active) return "mode";
+  if (!kernel.hasProfile) return "profile";
+  return "starting";
+});
+const startProblem = computed(() => {
+  const p = takeover.status?.problem;
+  return p && p.code.startsWith("VN-T4") ? formatProblem(p) : null;
+});
+
+async function useBuiltin() {
+  // Only the mode changes; the takeover stays as it is (off → standby).
+  await takeoverActions.setMode("builtin");
+  await kernel.refresh();
+  window.setTimeout(() => void loadProxies(), 800);
+}
 
 async function loadProxies() {
   const c = service.client;
@@ -246,6 +268,7 @@ const connColumns: DataTableColumns<PanelConn> = [
 
 // -------------------------------------------------------------- polling ----
 function tick() {
+  if (notRunning.value) void kernel.refresh();
   if (tab.value === "proxies") void loadProxies();
   else if (tab.value === "conns") void loadConns();
 }
@@ -287,19 +310,36 @@ onUnmounted(() => window.clearInterval(timer));
     </PageHeader>
     <ServiceCallout />
 
-    <EmptyState
-      v-if="service.connected && notRunning"
-      :icon="Globe"
-      title="内置内核没有运行"
-      description="在侧边栏“接管网络”中选择「内置内核」并打开接管后，这里会显示策略组和节点。订阅在“设置 → 内置内核”中添加。"
-    >
-      <RouterLink to="/settings"><NButton size="small" type="primary">去添加订阅</NButton></RouterLink>
-    </EmptyState>
+    <template v-if="service.connected && notRunning">
+      <EmptyState
+        v-if="idleReason === 'mode'"
+        :icon="Globe"
+        title="内置内核未启用"
+        :description="`当前接管模式是「${MODE_TEXT[takeover.status?.mode ?? 'system']}」。切换到「内置内核」后，即使不打开接管，这里也会显示订阅的节点，可以测速和选择。`"
+      >
+        <NButton size="small" type="primary" @click="useBuiltin">切换到内置内核</NButton>
+      </EmptyState>
+      <EmptyState
+        v-else-if="idleReason === 'profile'"
+        :icon="Globe"
+        title="还没有订阅"
+        description="在“设置 → 内置内核”中添加订阅链接或粘贴配置后，这里会显示策略组和节点。"
+      >
+        <RouterLink to="/settings"><NButton size="small" type="primary">去添加订阅</NButton></RouterLink>
+      </EmptyState>
+      <NAlert v-else-if="startProblem" type="error" :bordered="false" class="block" title="内置内核没有启动">
+        {{ startProblem }}
+      </NAlert>
+      <EmptyState v-else :icon="Globe" title="内置内核正在启动…" description="几秒后会自动显示节点。" />
+    </template>
     <NAlert v-else-if="error && service.connected" type="error" :bordered="false" class="block">{{ error }}</NAlert>
 
     <NTabs v-if="service.connected && !notRunning" v-model:value="tab" type="line" animated>
       <!-- Proxies -->
       <NTabPane name="proxies" tab="代理">
+        <div v-if="takeover.status?.kernel_standby" class="muted note">
+          当前未接管：内置内核在待机，只为这里的节点选择和测速运行，系统设置没有改动。选择会被记住，打开接管后生效。
+        </div>
         <div v-if="view && kernel.mode === 'direct'" class="muted note">直连模式：所有流量直连（经 VeNet 并线），下面的选择暂不生效。</div>
         <div v-else-if="view && kernel.mode === 'global'" class="muted note">全局模式：所有流量走 GLOBAL 组当前选择的节点。</div>
         <div v-if="view && !view.groups.length" class="muted note">当前订阅没有策略组。</div>

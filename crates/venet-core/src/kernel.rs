@@ -29,8 +29,22 @@ use windows::Win32::System::JobObjects::{
 
 const EXE_NAME: &str = "mihomo.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// Named pipe of the bundled mihomo's controller.
-pub const CONTROLLER_PIPE: &str = r"\\.\pipe\venet-mihomo";
+/// Named pipe of the bundled mihomo's controller. The name carries a hash
+/// of the data directory, so a debug core and the installed service never
+/// share a pipe.
+pub fn controller_pipe() -> String {
+    let dir = venet_common::paths::data_dir()
+        .display()
+        .to_string()
+        .to_lowercase();
+    // FNV-1a: stable across runs and builds.
+    let mut h: u32 = 0x811c_9dc5;
+    for b in dir.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!(r"\\.\pipe\venet-mihomo-{h:08x}")
+}
 /// More restarts than this within [`RESTART_WINDOW`] → give up until the config changes.
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(120);

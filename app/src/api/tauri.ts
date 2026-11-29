@@ -12,11 +12,16 @@ export const inTauri = isTauri();
 function devEndpoint(): ControlEndpoint | null {
   if (!import.meta.env.DEV || inTauri) return null;
   try {
-    const fromUrl = new URLSearchParams(location.search).get("devToken");
+    const params = new URLSearchParams(location.search);
+    const fromUrl = params.get("devToken");
     if (fromUrl) sessionStorage.setItem("venet.devToken", fromUrl);
+    // `devPort` reaches a debug core on another control port (e.g. next to the installed service).
+    const portParam = params.get("devPort");
+    if (portParam && /^\d{2,5}$/.test(portParam)) sessionStorage.setItem("venet.devPort", portParam);
     const token = sessionStorage.getItem("venet.devToken");
     if (!token) return null;
-    return { base_url: "http://127.0.0.1:47821", ws_url: "ws://127.0.0.1:47821/api/v1/ws", token };
+    const port = sessionStorage.getItem("venet.devPort") ?? "47821";
+    return { base_url: `http://127.0.0.1:${port}`, ws_url: `ws://127.0.0.1:${port}/api/v1/ws`, token };
   } catch {
     return null;
   }

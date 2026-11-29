@@ -117,6 +117,8 @@ pub struct TakeoverStatus {
     pub sysproxy: SysProxyState,
     /// Clash Verge injection state (mode `clash_verge` only).
     pub verge: Option<VergeState>,
+    /// Takeover off, built-in mode: mihomo runs for the proxy panel only.
+    pub kernel_standby: bool,
     pub clash_settings: ClashSettingsView,
 }
 
@@ -139,6 +141,7 @@ struct Runtime {
     clash: ClashState,
     sysproxy: SysProxyState,
     verge: Option<VergeState>,
+    kernel_standby: bool,
 }
 
 pub struct Takeover {
@@ -192,6 +195,27 @@ async fn probe_clash(
             (st, None, Vec::new())
         }
     }
+}
+
+/// VN-T202 with what the system proxy points at now and a hint for the
+/// usual culprits.
+fn overridden_problem(sys: &SysProxyState) -> Problem {
+    let now = sys.error.as_deref().unwrap_or("");
+    let hint = match now.rsplit(':').next() {
+        Some("7897") => "，看起来是 Clash Verge 的「系统代理」，请在 Clash Verge 中关闭它",
+        Some("7890") => "，看起来是 Clash / mihomo 类软件的系统代理，请在那个软件中关闭",
+        Some("10808" | "10809") => "，看起来是 v2rayN 的系统代理，请在 v2rayN 中关闭",
+        _ => "",
+    };
+    let what = if now.is_empty() {
+        String::from("系统代理已被其他程序修改")
+    } else {
+        format!("系统代理已被其他程序改为 {now}{hint}")
+    };
+    Problem::new(
+        errcode::T_SYSPROXY_OVERRIDDEN,
+        format!("{what}。处理后关闭再打开“接管网络”即可重新设置"),
+    )
 }
 
 pub fn script_params(cfg: &CoreConfig, dialer_proxy: bool) -> ScriptParams<'_> {
@@ -285,7 +309,10 @@ impl Takeover {
                 Some(b) if b.applied_server == server => match sysproxy::is_ours(&b) {
                     Ok(true) => st.active = true,
                     // Changed by someone else (e.g. another proxy tool): leave it.
-                    Ok(false) => st.overridden = true,
+                    Ok(false) => {
+                        st.overridden = true;
+                        st.error = sysproxy::current_server(&b).ok().flatten();
+                    }
                     Err(e) => {
                         st.error = Some(format!("读取系统代理设置失败：{e:#}"));
                         st.error_code = Some(errcode::T_SYSPROXY_FAILED);
@@ -442,8 +469,10 @@ impl Takeover {
     }
 
     /// The config the bundled mihomo should run (generates the controller
-    /// secret on first use).
-    pub fn kernel_config(&self, cfg: &CoreConfig) -> Result<String, Problem> {
+    /// secret on first use). `standby`: the takeover is off, so mihomo only
+    /// serves the proxy panel: no TUN and loopback only, nothing on the
+    /// system changes.
+    pub fn kernel_config(&self, cfg: &CoreConfig, standby: bool) -> Result<String, Problem> {
         let mut k = cfg.kernel.clone();
         if k.secret.is_empty() {
             let secret = crate::runtime::generate_token()
@@ -453,17 +482,18 @@ impl Takeover {
                 .map_err(|e| Problem::new(errcode::T_KERNEL_START, format!("{e:#}")))?;
             k.secret = secret;
         }
+        let pipe = crate::kernel::controller_pipe();
         let profile = crate::subs::active_text(k.active.as_deref())
             .map_err(|e| Problem::new(errcode::T_KERNEL_CONFIG, format!("{e:#}")))?;
         crate::profile::build(
             &profile,
             &crate::profile::BuildOptions {
                 mixed_port: k.mixed_port,
-                allow_lan: k.allow_lan,
+                allow_lan: k.allow_lan && !standby,
                 mode: k.mode,
-                tun: k.tun,
+                tun: k.tun && !standby,
                 dns: &k.dns,
-                controller_pipe: crate::kernel::CONTROLLER_PIPE,
+                controller_pipe: &pipe,
                 secret: &k.secret,
                 venet_port: cfg.proxy.port,
                 bond_direct: k.bond_direct,
@@ -473,9 +503,35 @@ impl Takeover {
         .map_err(|e| Problem::new(errcode::T_KERNEL_CONFIG, format!("{e:#}")))
     }
 
+    /// Takeover off in built-in mode: run mihomo in standby. Returns why it
+    /// could not run (shown, but the takeover itself stays off).
+    async fn kernel_standby(&self, cfg: &CoreConfig) -> Option<Problem> {
+        use crate::kernel::EnsureError;
+        let text = match self.kernel_config(cfg, true) {
+            Ok(t) => t,
+            Err(p) => return Some(p),
+        };
+        match self.kernel.ensure(&text).await {
+            Ok(()) => None,
+            Err(EnsureError::NotFound(m)) => Some(Problem::new(errcode::T_KERNEL_MISSING, m)),
+            Err(EnsureError::BadConfig(m)) => Some(Problem::new(
+                errcode::T_KERNEL_CONFIG,
+                format!("mihomo 拒绝了生成的配置：{m}"),
+            )),
+            Err(EnsureError::Crashed(m)) => Some(Problem::new(errcode::T_KERNEL_CRASH, m)),
+            Err(EnsureError::Other(e)) => {
+                Some(Problem::new(errcode::T_KERNEL_START, format!("{e:#}")))
+            }
+        }
+    }
+
     /// Built-in mode: run mihomo, then point the system proxy at it unless
     /// its TUN takes over.
-    async fn kernel_on(&self, cfg: &CoreConfig) -> (SysProxyState, Effective, Option<Problem>) {
+    /// Returns (system proxy state, effective, problem, mihomo runs).
+    async fn kernel_on(
+        &self,
+        cfg: &CoreConfig,
+    ) -> (SysProxyState, Effective, Option<Problem>, bool) {
         use crate::kernel::EnsureError;
         let k = &cfg.kernel;
         let failed = |p: Problem| (Effective::Blocked, Some(p));
@@ -485,7 +541,7 @@ impl Takeover {
                 "TUN 需要管理员权限：请安装并使用 VeNet 内核服务，或在内置内核设置里关闭 TUN 改用系统代理",
             ))
         } else {
-            match self.kernel_config(cfg) {
+            match self.kernel_config(cfg, false) {
                 Err(p) => failed(p),
                 Ok(text) => match self.kernel.ensure(&text).await {
                     Ok(()) => (Effective::Kernel, None),
@@ -505,20 +561,18 @@ impl Takeover {
                 },
             }
         };
-        if effective != Effective::Kernel || k.tun {
-            return (self.sysproxy_off().await, effective, problem);
+        let running = effective == Effective::Kernel;
+        if !running || k.tun {
+            return (self.sysproxy_off().await, effective, problem, running);
         }
         let sys = self
             .sysproxy_on(cfg, format!("127.0.0.1:{}", k.mixed_port))
             .await;
         if sys.active {
-            return (sys, Effective::Kernel, None);
+            return (sys, Effective::Kernel, None, true);
         }
         let p = if sys.overridden {
-            Problem::new(
-                errcode::T_SYSPROXY_OVERRIDDEN,
-                "系统代理已被其他程序修改。关闭再打开“接管网络”可重新设置",
-            )
+            overridden_problem(&sys)
         } else {
             Problem::new(
                 sys.error_code.unwrap_or(errcode::T_SYSPROXY_FAILED),
@@ -527,7 +581,8 @@ impl Takeover {
                     .unwrap_or_else(|| "设置系统代理失败".into()),
             )
         };
-        (sys, Effective::Blocked, Some(p))
+        // mihomo keeps running (no restart churn every tick; the panel works).
+        (sys, Effective::Blocked, Some(p), true)
     }
 
     /// Saves the built-in kernel's mode and, when mihomo runs, switches it
@@ -539,7 +594,7 @@ impl Takeover {
             return Ok(());
         }
         let text = self
-            .kernel_config(&cfg)
+            .kernel_config(&cfg, !cfg.takeover)
             .map_err(|p| venet_common::errcode::Coded::new(p.code, p.message))?;
         let c = crate::panel::client(&cfg.kernel.secret, true)?;
         crate::panel::set_mode(&c, mode.as_str()).await?;
@@ -560,6 +615,7 @@ impl Takeover {
 
         let mut problem = None;
         let mut kernel_wanted = false;
+        let mut standby = false;
         let clash;
         let sys;
         let effective;
@@ -567,7 +623,19 @@ impl Takeover {
         if !cfg.takeover {
             clash = Self::clash_direct_everywhere(&cfg.clash).await;
             sys = self.sysproxy_off().await;
-            self.entry.set(None).await;
+            if cfg.mode == TakeoverMode::Builtin && cfg.kernel.active.is_some() {
+                // Standby: mihomo runs for the proxy panel (nodes, latency,
+                // selection) without taking anything over. VeNet's local entry
+                // runs too, so the config matches the active one.
+                if let Ok(addr) = cfg.proxy.listen_addr() {
+                    self.entry.set(Some(addr)).await;
+                }
+                problem = self.kernel_standby(&cfg).await;
+                kernel_wanted = problem.is_none();
+                standby = kernel_wanted;
+            } else {
+                self.entry.set(None).await;
+            }
             effective = Effective::Off;
         } else {
             let entry = match cfg.proxy.listen_addr() {
@@ -593,11 +661,11 @@ impl Takeover {
             } else if cfg.mode == TakeoverMode::Builtin {
                 // A Clash Verge still linked to VeNet would loop through two cores.
                 clash = Self::clash_direct_everywhere(&cfg.clash).await;
-                let (s, eff, p) = self.kernel_on(&cfg).await;
+                let (s, eff, p, runs) = self.kernel_on(&cfg).await;
                 sys = s;
                 effective = eff;
                 problem = p;
-                kernel_wanted = effective == Effective::Kernel;
+                kernel_wanted = runs;
             } else if cfg.mode == TakeoverMode::System {
                 // Make sure no Clash is also routing to VeNet, then set the system proxy.
                 clash = Self::clash_direct_everywhere(&cfg.clash).await;
@@ -609,10 +677,7 @@ impl Takeover {
                 } else {
                     effective = Effective::Blocked;
                     problem = Some(if sys.overridden {
-                        Problem::new(
-                            errcode::T_SYSPROXY_OVERRIDDEN,
-                            "系统代理已被其他程序修改。关闭再打开“接管网络”可重新设置",
-                        )
+                        overridden_problem(&sys)
                     } else {
                         Problem::new(
                             sys.error_code.unwrap_or(errcode::T_SYSPROXY_FAILED),
@@ -714,6 +779,7 @@ impl Takeover {
             clash,
             sysproxy: sys,
             verge,
+            kernel_standby: standby,
         };
         drop(rt);
         self.status().await
@@ -787,6 +853,7 @@ impl Takeover {
             clash: rt.clash.clone(),
             sysproxy: rt.sysproxy.clone(),
             verge: rt.verge.clone(),
+            kernel_standby: rt.kernel_standby,
             clash_settings: ClashSettingsView {
                 controller: cfg.clash.controller.clone(),
                 has_secret: !cfg.clash.secret.is_empty(),
@@ -794,5 +861,34 @@ impl Takeover {
                 target: cfg.clash.target.clone(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overridden_message_names_the_culprit() {
+        let st = |e: Option<&str>| SysProxyState {
+            overridden: true,
+            error: e.map(String::from),
+            ..Default::default()
+        };
+        let p = overridden_problem(&st(Some("127.0.0.1:7897")));
+        assert_eq!(p.code, errcode::T_SYSPROXY_OVERRIDDEN);
+        assert!(p.message.contains("127.0.0.1:7897") && p.message.contains("Clash Verge"));
+        assert!(
+            overridden_problem(&st(None))
+                .message
+                .starts_with("系统代理已被其他程序修改")
+        );
+    }
+
+    #[test]
+    fn pipe_name_is_stable_and_scoped() {
+        let a = crate::kernel::controller_pipe();
+        assert_eq!(a, crate::kernel::controller_pipe());
+        assert!(a.starts_with(r"\\.\pipe\venet-mihomo-"), "{a}");
     }
 }

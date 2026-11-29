@@ -86,11 +86,17 @@ const tone = computed(() => {
 }
 .proxy-mode {
   display: flex;
+  width: 100%;
   margin-top: 8px;
 }
+/* Three equal buttons that fit the card: they may shrink below their
+   content width and use less side padding than Naive UI's default. */
 .proxy-mode :deep(.n-radio-button) {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 4px;
   text-align: center;
+  justify-content: center;
 }
 .row {
   display: flex;

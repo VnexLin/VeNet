@@ -236,7 +236,7 @@ impl Client {
     /// Controller of the bundled mihomo (named pipe + secret).
     pub fn builtin(secret: &str) -> Self {
         Self {
-            ep: Endpoint::Pipe(crate::kernel::CONTROLLER_PIPE.to_string()),
+            ep: Endpoint::Pipe(crate::kernel::controller_pipe()),
             secret: secret.to_string(),
             group: String::new(),
         }

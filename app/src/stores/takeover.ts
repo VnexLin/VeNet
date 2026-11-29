@@ -48,6 +48,7 @@ export const useTakeoverStore = defineStore("takeover", () => {
     if (!s) return "读取中…";
     if (s.effective === "blocked") return s.problem ? formatProblem(s.problem) : EFFECTIVE_TEXT.blocked;
     if (s.effective === "system_proxy") return `${EFFECTIVE_TEXT.system_proxy}（127.0.0.1:${s.port}）`;
+    if (s.effective === "off" && s.kernel_standby) return "未接管 · 内置内核待机（可在代理页选节点、测速）";
     return EFFECTIVE_TEXT[s.effective];
   });
 

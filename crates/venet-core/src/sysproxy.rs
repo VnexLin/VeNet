@@ -310,6 +310,22 @@ pub fn is_ours(backup: &SysProxyBackup) -> anyhow::Result<bool> {
     Ok(u32_at(&enable, 0) == Some(1) && from_wide_sz(&server) == backup.applied_server)
 }
 
+/// What the user's system proxy points at now (`None` when disabled).
+pub fn current_server(backup: &SysProxyBackup) -> anyhow::Result<Option<String>> {
+    let root = if backup.sid.is_empty() {
+        HKEY_CURRENT_USER
+    } else {
+        HKEY_USERS
+    };
+    let settings = open(root, &backup.sid, SETTINGS, false)?;
+    let (_, enable) = read_value(&settings, "ProxyEnable")?;
+    if u32_at(&enable, 0) != Some(1) {
+        return Ok(None);
+    }
+    let (_, server) = read_value(&settings, "ProxyServer")?;
+    Ok(Some(from_wide_sz(&server)).filter(|s| !s.is_empty()))
+}
+
 /// Points the user's system proxy at `server`. Returns the backup of the
 /// previous settings (caller persists it before anything else).
 pub fn apply(server: &str) -> anyhow::Result<SysProxyBackup> {

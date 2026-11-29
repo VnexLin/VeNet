@@ -17,6 +17,8 @@ export const useKernelStore = defineStore("kernel", () => {
   const takeover = useTakeoverStore();
   const mode = ref<ProxyMode>("rule");
   const running = ref(false);
+  /** A subscription is selected (standby needs one). */
+  const hasProfile = ref(false);
   const switching = ref(false);
 
   /** The built-in kernel is the selected takeover mode. */
@@ -29,6 +31,7 @@ export const useKernelStore = defineStore("kernel", () => {
       const k = await c.kernel();
       mode.value = k.mode;
       running.value = k.status.running;
+      hasProfile.value = k.active !== null;
     } catch {
       /* keep last known */
     }
@@ -51,5 +54,5 @@ export const useKernelStore = defineStore("kernel", () => {
     }
   }
 
-  return { mode, running, switching, active, refresh, setMode };
+  return { mode, running, hasProfile, switching, active, refresh, setMode };
 });
