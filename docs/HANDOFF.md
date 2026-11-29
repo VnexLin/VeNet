@@ -1,7 +1,7 @@
 # VeNet 交接文档（给接手的 Worker）
 
 > 用途：让新的 Worker 不读历史对话也能接着开发。内容包括已确定的方案、运行结构、代码地图、当前进度、约定和下一步。
-> 原始需求见 [PROJECT_PLAN.md](../PROJECT_PLAN.md)，使用说明见 [README.md](../README.md)。本文写于 2026-11-28，对应提交 `6fd674c` 之后的工作区。
+> 原始需求见 [PROJECT_PLAN.md](../PROJECT_PLAN.md)，使用说明见 [README.md](../README.md)，报错码见 [ERRORS.md](ERRORS.md)。本文最初写于 2026-11-28，最近一次更新 2026-11-29（内置内核、订阅编辑、全局扩展、DNS 覆写、便携版打包）。
 
 ---
 
@@ -100,6 +100,7 @@ crates/venet-core/src/
   conntrack.rs                活跃连接表
   takeover.rs                 接管开关与三种模式、预检、释放
   kernel.rs                   内置内核：查找 mihomo.exe、`-t` 校验配置、无窗口子进程 + 作业对象（随内核退出）、日志转发、崩溃重启保护
+  enhance.rs                  订阅增强：规则编辑（前置/后置/停用）→ 全局扩展配置（Merge）→ 全局扩展脚本（boa_engine 运行 JS）
   panel.rs                    代理面板：经命名管道访问 mihomo 控制接口（策略组/选择/测速/规则/连接/模式）
   profile.rs                  订阅 → mihomo 配置：VeNet 接管端口/控制管道/模式/TUN/DNS 覆写，DIRECT → VeNet-Auto（VeNet-Core SOCKS5 + DIRECT 兜底），可选节点 dialer-proxy
   subs.rs                     订阅：下载（UA clash.meta，读 subscription-userinfo）、校验、存 `<data>\mihomo\profiles`、更新/切换/删除、定时更新
@@ -109,6 +110,9 @@ crates/venet-core/src/
   clash_script.rs             联动脚本生成；Clash Verge 全局 Script.js 注入与移除
 app/src-tauri/src/lib.rs      Tauri 命令（服务、UAC、控制文件、刷新代理设置）
 app/src-tauri/src/startup.rs  托盘、关闭到托盘、`--silent`、当前用户 Run 启动项
+app/src/views/SubscriptionsView.vue  订阅页：订阅管理、规则编辑、配置文件编辑、全局扩展、最终配置预览
+app/src/components/kernel/    RuleEditor（规则编辑器）、DnsEditor（完整 DNS 覆写）
+scripts/package.ps1           便携版打包（release 目录，不进 git）
 app/src/                      Vue：layouts/MainLayout、views/*（概览/网卡/连接/日志/设置）、
                               components/TakeoverSwitch、settings/*、stores/*、composables/*
 scripts/dev.ps1, dev.cmd      调试启动脚本
@@ -188,6 +192,11 @@ scripts/dev.ps1, dev.cmd      调试启动脚本
 | PUT | /kernel/settings | {mixed_port, allow_lan, mode, tun, dns, bond_direct, bond_nodes}，会按需重启 mihomo |
 | POST | /kernel/profiles | {name, url} 下载订阅，或 {name, content} 粘贴导入 |
 | POST | /kernel/profiles/{id}/{update\|activate\|delete} | 更新 / 切换 / 删除订阅 |
+| GET | /kernel/profiles/{id}/outline | 订阅原始规则、策略组与节点名、已保存的规则编辑 |
+| PUT | /kernel/profiles/{id}/rules | {prepend, append, delete}，更新订阅后仍保留 |
+| GET / PUT | /kernel/profiles/{id}/content | 订阅配置文件原文（链接订阅下次更新会覆盖） |
+| GET / PUT | /kernel/extend | 全局扩展 {merge, script}；保存前用当前订阅试运行 |
+| GET | /kernel/preview | mihomo 实际使用的最终配置（密钥打码） |
 | GET | /kernel/proxies | 策略组与节点（含最近延迟），按配置顺序 |
 | POST | /kernel/proxies/select | {group, name} |
 | POST | /kernel/delay | {name} 或 {group}：测延迟 → {名称: 毫秒}，0 为失败 |
@@ -238,9 +247,16 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | M6a 内置内核基础 | 完成：mihomo v1.19.34（用户提供压缩包，哈希与 GitHub 发布一致）放在 `third_party/mihomo`（exe 不进 git）；“内置内核”接管模式（TUN 或系统代理）；订阅链接/粘贴导入/更新/切换/删除/定时更新；规则/全局/直连；混合端口；局域网连接；DNS 覆写；直连并线与节点并线；报错码 T401–T405、A601–A603；设置页“内置内核”卡片 |
 | M6b 代理面板 | 完成：“代理”页（策略组与节点、单个/整组测延迟、选择节点、规则列表、内核连接与关闭）；侧边栏与页头的规则/全局/直连即时切换（经控制接口，不重启 mihomo）；节点选择存入 mihomo 的 cache.db，重启后保留；报错码 A611、A612 |
 | M6b+ 待机 | 完成：未接管时内置内核待机，代理页可看节点、测速、选择（选择保存在 cache.db，打开接管后生效）；侧边栏模式切换不再溢出；VN-T202 写明当前代理地址并识别 Clash Verge / v2rayN；修复接管被阻止时 mihomo 反复重启；调试页面支持 `devPort` 参数连接其他端口的调试内核 |
+| M6d 订阅编辑与 DNS | 完成：订阅页（规则编辑器、配置文件编辑、全局扩展配置 YAML 与脚本 JS、最终配置预览）；DNS 覆写覆盖截图中全部选项（mihomo v1.19.34 均支持，已逐项核对源码字段名）；报错码 A621、A622 |
+| M5 打包（便携版） | 完成：`scripts/package.ps1` 生成 `release/VeNet-<版本>-portable-x64/` 与 zip（VeNet.exe、venet-core.exe、mihomo.exe、wintun.dll、许可证、README.txt、SHA256SUMS.txt）。**NSIS 安装包未做**：需要 Tauri 下载 NSIS 工具到 `%LOCALAPPDATA%\tauri`，属于全局改动，需用户同意 |
 | M6c 启动行为 | 完成：托盘图标（显示 / 退出）；关闭窗口最小化到托盘（可关）；登录后自动打开（当前用户 `Run` 启动项，界面开关）；`--silent` 静默启动；单实例（再次打开时唤出已有窗口）；报错码 S302 |
 | M4b VeNet 自己的 TUN | **冻结**（见第 11 节决策 D1）：mihomo 的 TUN 已覆盖全局接管；`vnic.rs` 保留，可安装/删除，但不再扩展 |
-| M5 打包 | 未做：externalBin 打包 venet-core、NSIS |
+
+
+**已实测（2026-11-29，订阅编辑与 DNS）**：
+- 真实 mihomo `-t` 接受：完整 DNS 覆写（全部字段）+ 规则编辑 + 扩展配置 + 扩展脚本后的配置；
+- 界面（调试内核 + 独立数据目录 + 端口 47822，不影响用户正在运行的服务）：规则编辑器添加前置规则、停用订阅规则并保存；扩展脚本语法错误被拒绝（A621 带 boa 的报错位置），正确脚本保存后预览里规则顺序正确、DIRECT 已改为 VeNet-Auto、密钥打码；DNS 编辑器“遵循路由规则”缺少代理节点 DNS 时拒绝保存，保存后 mihomo 以新配置重启且包含域名服务器策略与 Hosts；
+- 便携版：release 版 venet-core / mihomo 可运行，zip 内文件与 SHA256SUMS 一致。
 
 **已实测（2026-11-29 补充）**：
 - 真实 mihomo v1.19.34：`-t` 接受生成的配置（含 TUN、DNS 覆写、节点 dialer-proxy）；在作业对象中启动与停止；控制管道上的策略组读取、选择节点、规则、连接、关闭连接、模式即时切换（`panel::tests::live_panel_roundtrip`，自用测试管道和端口）；
@@ -279,7 +295,8 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
    - 用 `NotifyIpInterfaceChange` / `NotifyUnicastIpAddressChange` 替代轮询；
    - 定期给每条线做出网健康检查。
 3. **内置内核增强**（按价值排序）：实时流量与内存（mihomo `/traffic`、`/memory` 是流式接口，需在内核侧转成 WebSocket 事件）；规则集 / GeoIP 数据手动更新按钮；订阅的单独更新间隔设置（字段 `update_hours` 已有，界面未开放）；代理页节点筛选与按延迟排序。
-4. **M5 打包**：venet-core、mihomo.exe、wintun.dll 一起放进安装目录（Program Files，普通用户不可写）；NSIS 卸载时删除服务、`Run` 启动项与数据目录（可选）。
+4. **NSIS 安装包**（需用户同意 Tauri 下载 NSIS）：用 `bundle.resources` 带上 venet-core.exe、mihomo.exe、wintun.dll，安装到 Program Files；卸载时删除服务、`Run` 启动项与数据目录（可选）。便携版已可用。
+4a. 订阅页可加：订阅单独的更新间隔（字段已有）、链接订阅经代理更新、规则集（rule-providers）查看与更新。
 5. **M3** 分段下载器。
 6. M4b（VeNet 自己的 TUN）只在 mihomo 的 TUN 无法满足时再恢复。
 5. **M5** 打包：把 venet-core 作为 sidecar，用 NSIS 安装，处理安装目录和服务路径。
@@ -307,5 +324,17 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | D16 | 未接管时也要能看节点、测速、选择（用户 2026-11-29 提出） | 接管模式为「内置内核」且有订阅时，mihomo 始终运行；接管关闭时为**待机**：不开 TUN、只监听 127.0.0.1（局域网强制关闭）、不改系统代理，VeNet 本机入口同时运行 | 测速和选择必须有正在运行的 mihomo；待机配置与系统代理方式的接管配置相同，打开接管时不必重启；其他接管模式下代理页提供“一键切到内置内核”，不自动后台运行 mihomo（省资源、不意外占端口） |
 | D17 | mihomo 控制管道名 | `\\.\pipe\venet-mihomo-<数据目录哈希>` | 调试内核与已安装的服务可以同时运行而不抢管道 |
 | D18 | 接管被阻止（例如系统代理被其他程序改掉）时 mihomo 怎么办 | mihomo 只要启动成功就保持运行 | 之前每 10 秒启动再停止一次（实测在用户机器上发生）；保持运行时代理页仍可用 |
+| D19 | 全局扩展脚本用什么执行 | boa_engine（纯 Rust JS 引擎，Clash Verge Rev 也用它） | 不需要 Node 等外部运行时；没有文件和网络 API；限制循环 1000 万次、递归 2000 层，死循环会报错而不是卡死 |
+| D20 | 增强顺序 | 订阅 → 规则编辑 → 扩展配置 → 扩展脚本 → VeNet 设置 → DIRECT 改为 VeNet-Auto | 与 Clash Verge 一致；VeNet 的端口、TUN、DNS 覆写必须最后生效；用户加的 DIRECT 规则同样并线 |
+| D21 | 规则编辑存哪里 | 每个订阅的 `rules`（config.json），不改订阅文件 | 更新订阅后编辑仍有效；“编辑配置文件”另行提供，并提示链接订阅会被下次更新覆盖 |
+| D22 | DNS 覆写的列表字段 | 界面用逗号或换行分隔；策略与 Hosts 每行 `域名=值1;值2` | 与 Clash Verge 的写法一致；保存前校验格式与“遵循路由规则需要代理节点 DNS” |
+| D23 | 产品构建输出 | 便携版 zip（`scripts/package.ps1`），不做 NSIS | NSIS 需下载全局工具，按约定要先征得同意；便携版不依赖任何额外工具 |
 | D15 | 调试时验证界面 | 用独立的临时数据目录运行调试内核，不打开接管 | 打开接管会改系统代理；`.dev-data` 里还记录着旧版对用户真实 Clash Verge 脚本的注入，启动它会改动该脚本 |
+
+## 12. 踩过的坑
+
+- **vue-tsc**：模板里静态属性值含 `//`（例如 `placeholder="https://..."`）会让后续表达式被误判为 Ref 而报 “Property 'value' does not exist”。把这类文本放进脚本常量，用 `:placeholder="CONST"` 绑定。
+- **Windows PowerShell 5.1**：不带 BOM 的 UTF-8 脚本按 ANSI 读取，中文字符串会让解析失败。`scripts/*.ps1` 必须带 BOM。`Compress-Archive` 不能正确保存中文文件名，打包文件一律用英文名。
+- **在 Python 脚本里写 Windows 路径**：`"\v"`、`"\a"` 等会变成控制字符（垂直制表符、响铃），写进源码后很难发现。编辑含反斜杠的 Rust 原始字符串时，按行号替换或用 `chr(92)` 拼接。
+- **服务运行时**锁定 `target\debug\venet-core.exe`：要验证新代码，用 `CARGO_TARGET_DIR=target/verify` 另外编译，并用独立数据目录 + 其他端口运行调试内核（界面用 `?devToken=…&devPort=…` 连接）。
 

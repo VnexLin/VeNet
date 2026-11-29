@@ -13,3 +13,5 @@ node_modules/
 # mihomo binary (61 MB): see third_party/mihomo/README.md for source and hash
 /third_party/mihomo/mihomo.exe
 /mihomo-*.zip
+# portable release packages (scripts/package.ps1)
+/release
