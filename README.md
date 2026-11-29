@@ -48,7 +48,7 @@ Rust（stable, MSVC）、VS Build Tools（C++）、WebView2、Node.js、pnpm。p
 
 脚本只设置子进程的环境变量，不改任何全局设置。如果服务正在运行或控制端口被占用，脚本会提示原因后退出。
 
-**打包便携版**：先 `cargo build --release -p venet-core` 和 `pnpm --dir app tauri build --no-bundle`，再运行 `scripts\package.ps1`，输出在 `release\`（不进 git）。
+**发布**：运行 `scripts\release.ps1`，生成 NSIS 安装包（`release\VeNet_<版本>_x64-setup.exe`，安装到 Program Files）和便携版 zip，输出在 `release\`（不进 git）。只要便携版时加 `-NoInstaller`（不需要 NSIS）。安装包卸载时会先删除服务并还原 VeNet 做过的系统改动。
 
 接手开发请先读 [docs/HANDOFF.md](docs/HANDOFF.md)（方案、运行结构、代码地图、进度和约定）。界面报错开头的 `[VN-…]` 报错码见 [docs/ERRORS.md](docs/ERRORS.md)。
 

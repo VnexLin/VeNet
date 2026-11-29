@@ -112,7 +112,10 @@ app/src-tauri/src/lib.rs      Tauri 命令（服务、UAC、控制文件、刷�
 app/src-tauri/src/startup.rs  托盘、关闭到托盘、`--silent`、当前用户 Run 启动项
 app/src/views/SubscriptionsView.vue  订阅页：订阅管理、规则编辑、配置文件编辑、全局扩展、最终配置预览
 app/src/components/kernel/    RuleEditor（规则编辑器）、DnsEditor（完整 DNS 覆写）
-scripts/package.ps1           便携版打包（release 目录，不进 git）
+scripts/release.ps1           一键发布：release 版内核 → bundle-staging → NSIS 安装包 → 便携版（输出 release/，不进 git）
+scripts/package.ps1           便携版打包
+app/src-tauri/tauri.bundle.json   只用于发布的 Tauri 配置（resources、NSIS perMachine、钩子）
+app/src-tauri/installer-hooks.nsh NSIS 钩子：安装前停服务、安装后启动、卸载前还原
 app/src/                      Vue：layouts/MainLayout、views/*（概览/网卡/连接/日志/设置）、
                               components/TakeoverSwitch、settings/*、stores/*、composables/*
 scripts/dev.ps1, dev.cmd      调试启动脚本
@@ -248,7 +251,7 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | M6b 代理面板 | 完成：“代理”页（策略组与节点、单个/整组测延迟、选择节点、规则列表、内核连接与关闭）；侧边栏与页头的规则/全局/直连即时切换（经控制接口，不重启 mihomo）；节点选择存入 mihomo 的 cache.db，重启后保留；报错码 A611、A612 |
 | M6b+ 待机 | 完成：未接管时内置内核待机，代理页可看节点、测速、选择（选择保存在 cache.db，打开接管后生效）；侧边栏模式切换不再溢出；VN-T202 写明当前代理地址并识别 Clash Verge / v2rayN；修复接管被阻止时 mihomo 反复重启；调试页面支持 `devPort` 参数连接其他端口的调试内核 |
 | M6d 订阅编辑与 DNS | 完成：订阅页（规则编辑器、配置文件编辑、全局扩展配置 YAML 与脚本 JS、最终配置预览）；DNS 覆写覆盖截图中全部选项（mihomo v1.19.34 均支持，已逐项核对源码字段名）；报错码 A621、A622 |
-| M5 打包（便携版） | 完成：`scripts/package.ps1` 生成 `release/VeNet-<版本>-portable-x64/` 与 zip（VeNet.exe、venet-core.exe、mihomo.exe、wintun.dll、许可证、README.txt、SHA256SUMS.txt）。**NSIS 安装包未做**：需要 Tauri 下载 NSIS 工具到 `%LOCALAPPDATA%\tauri`，属于全局改动，需用户同意 |
+| M5 打包 | 完成：`scripts/release.ps1` 一键生成 **NSIS 安装包**（`release/VeNet_<版本>_x64-setup.exe`，用户 2026-11-29 同意 Tauri 下载 NSIS 工具）和**便携版**（`scripts/package.ps1`：`release/VeNet-<版本>-portable-x64/` 与 zip）。安装包配置只在 `app/src-tauri/tauri.bundle.json`（release 专用，`tauri dev` 不受影响），钩子在 `installer-hooks.nsh` |
 | M6c 启动行为 | 完成：托盘图标（显示 / 退出）；关闭窗口最小化到托盘（可关）；登录后自动打开（当前用户 `Run` 启动项，界面开关）；`--silent` 静默启动；单实例（再次打开时唤出已有窗口）；报错码 S302 |
 | M4b VeNet 自己的 TUN | **冻结**（见第 11 节决策 D1）：mihomo 的 TUN 已覆盖全局接管；`vnic.rs` 保留，可安装/删除，但不再扩展 |
 
@@ -295,7 +298,7 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
    - 用 `NotifyIpInterfaceChange` / `NotifyUnicastIpAddressChange` 替代轮询；
    - 定期给每条线做出网健康检查。
 3. **内置内核增强**（按价值排序）：实时流量与内存（mihomo `/traffic`、`/memory` 是流式接口，需在内核侧转成 WebSocket 事件）；规则集 / GeoIP 数据手动更新按钮；订阅的单独更新间隔设置（字段 `update_hours` 已有，界面未开放）；代理页节点筛选与按延迟排序。
-4. **NSIS 安装包**（需用户同意 Tauri 下载 NSIS）：用 `bundle.resources` 带上 venet-core.exe、mihomo.exe、wintun.dll，安装到 Program Files；卸载时删除服务、`Run` 启动项与数据目录（可选）。便携版已可用。
+4. **安装包实机验收**：在干净的系统上安装 → 装服务 → 升级安装（服务应自动停止再启动）→ 卸载（应删除服务并还原系统代理、跃点数、Clash Verge 脚本、虚拟网卡）。代码签名未做（安装时 SmartScreen 会提示未知发布者）。
 4a. 订阅页可加：订阅单独的更新间隔（字段已有）、链接订阅经代理更新、规则集（rule-providers）查看与更新。
 5. **M3** 分段下载器。
 6. M4b（VeNet 自己的 TUN）只在 mihomo 的 TUN 无法满足时再恢复。
@@ -329,6 +332,8 @@ cargo test; cargo clippy --all-targets; pnpm --dir app build
 | D21 | 规则编辑存哪里 | 每个订阅的 `rules`（config.json），不改订阅文件 | 更新订阅后编辑仍有效；“编辑配置文件”另行提供，并提示链接订阅会被下次更新覆盖 |
 | D22 | DNS 覆写的列表字段 | 界面用逗号或换行分隔；策略与 Hosts 每行 `域名=值1;值2` | 与 Clash Verge 的写法一致；保存前校验格式与“遵循路由规则需要代理节点 DNS” |
 | D23 | 产品构建输出 | 便携版 zip（`scripts/package.ps1`），不做 NSIS | NSIS 需下载全局工具，按约定要先征得同意；便携版不依赖任何额外工具 |
+| D24 | 安装包的安装方式与钩子 | NSIS `perMachine`（Program Files，安装时 UAC 一次）；安装前 `sc stop VeNetCore`、安装后 `sc start VeNetCore`；卸载前运行 `venet-core.exe uninstall` 并删除 `Run` 启动项（更新模式下跳过），保留 `%ProgramData%\VeNet` | SYSTEM 服务加载的文件必须普通用户不可改；升级时被锁定的文件需要先停服务；卸载要还原 VeNet 做过的所有系统改动 |
+| D25 | 安装包里的二进制从哪来 | 先复制到 `target/bundle-staging/`，`tauri.bundle.json` 的 resources 只引用这里；该配置只在 `tauri build --config` 时合并 | 写在 `tauri.conf.json` 会让 `tauri dev` 也去复制 release 文件，覆盖或锁住 `target/debug` 里的内核 |
 | D15 | 调试时验证界面 | 用独立的临时数据目录运行调试内核，不打开接管 | 打开接管会改系统代理；`.dev-data` 里还记录着旧版对用户真实 Clash Verge 脚本的注入，启动它会改动该脚本 |
 
 ## 12. 踩过的坑

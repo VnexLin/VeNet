@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../../target/bundle-staging/venet-core.exe": "venet-core.exe",
+      "../../target/bundle-staging/mihomo.exe": "mihomo.exe",
+      "../../target/bundle-staging/wintun.dll": "wintun.dll",
+      "../../target/bundle-staging/licenses/mihomo-LICENSE.txt": "licenses/mihomo-LICENSE.txt",
+      "../../target/bundle-staging/licenses/wintun-LICENSE.txt": "licenses/wintun-LICENSE.txt"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false,
+        "installerHooks": "./installer-hooks.nsh"
+      }
+    }
+  }
+}
