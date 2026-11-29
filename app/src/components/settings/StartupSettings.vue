@@ -53,7 +53,7 @@ onMounted(load);
           @update:value="(v: boolean) => set(v, state?.silent ?? true)"
         />
         <div>
-          <div>登录 Windows 后自动打开 VeNet</div>
+          <div>开机自启</div>
           <div class="muted small">
             仅控制界面程序。开机后的网络接管由内核服务负责。
           </div>
@@ -66,14 +66,14 @@ onMounted(load);
           @update:value="(v: boolean) => set(true, v)"
         />
         <div>
-          <div>静默启动</div>
+          <div>启动隐藏到后台</div>
           <div class="muted small">开机自启时只显示托盘图标，不打开窗口。</div>
         </div>
       </label>
       <label class="row">
         <NSwitch v-model:value="prefs.closeToTray" :disabled="!tauri.inTauri" />
         <div>
-          <div>关闭窗口时最小化到托盘</div>
+          <div>关闭窗口时最小化</div>
           <div class="muted small">通过托盘菜单退出。退出界面不影响内核服务与接管。</div>
         </div>
       </label>
