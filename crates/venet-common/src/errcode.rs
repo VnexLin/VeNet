@@ -55,6 +55,8 @@ pub const ALL: &[(&str, &str)] = &[
     (A_SUB_NOT_FOUND, "找不到订阅"),
     (A_KERNEL_NOT_RUNNING, "内置内核没有运行"),
     (A_KERNEL_API, "内置内核控制接口出错"),
+    (A_EXTEND_INVALID, "全局扩展无效"),
+    (A_RULE_FORMAT, "规则格式无效"),
     (A_INTERNAL, "内核内部错误"),
     (S_CORE_MISSING, "找不到内核程序"),
     (S_QUERY, "查询服务状态失败"),
@@ -116,6 +118,8 @@ pub const A_SUB_FORMAT: &str = "VN-A602";
 pub const A_SUB_NOT_FOUND: &str = "VN-A603";
 pub const A_KERNEL_NOT_RUNNING: &str = "VN-A611";
 pub const A_KERNEL_API: &str = "VN-A612";
+pub const A_EXTEND_INVALID: &str = "VN-A621";
+pub const A_RULE_FORMAT: &str = "VN-A622";
 pub const A_INTERNAL: &str = "VN-A500";
 
 // --- S: service management (GUI) -------------------------------------------

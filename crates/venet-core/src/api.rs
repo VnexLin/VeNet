@@ -26,6 +26,9 @@
 //! - `PUT /kernel/settings`           — port, LAN, mode, TUN, DNS override, bonding
 //! - `POST /kernel/profiles`          — add a subscription ({name, url} or {name, content})
 //! - `POST /kernel/profiles/{id}/{update|activate|delete}`
+//! - `GET /kernel/profiles/{id}/outline`, `PUT …/rules`, `GET|PUT …/content` — rule edits, raw text
+//! - `GET|PUT /kernel/extend`         — global extension config (YAML) and script (JS)
+//! - `GET /kernel/preview`            — final mihomo config (secret masked)
 //! - `GET /kernel/proxies`            — proxy groups and nodes (with last latency)
 //! - `POST /kernel/proxies/select`    — {group, name}
 //! - `POST /kernel/delay`             — {name} or {group}: latency test → {name: ms}
@@ -572,6 +575,105 @@ async fn panel_close(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ------------------------------------------ 订阅编辑与全局扩展 ----
+
+async fn profile_outline(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::subs::Outline>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || crate::subs::outline(&m, &id))
+        .await
+        .map(Json)
+}
+
+async fn profile_rules_put(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(b): Json<crate::enhance::RuleEdits>,
+) -> Result<Json<crate::subs::Outline>, ApiError> {
+    let m = state.adapters.clone();
+    let id2 = id.clone();
+    blocking(move || crate::subs::set_rules(&m, &id2, b)).await?;
+    state.takeover.apply().await;
+    let m = state.adapters.clone();
+    blocking(move || crate::subs::outline(&m, &id))
+        .await
+        .map(Json)
+}
+
+#[derive(Serialize, Deserialize)]
+struct ContentBody {
+    content: String,
+}
+
+async fn profile_content_get(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<ContentBody>, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || {
+        crate::subs::outline(&m, &id)?; // existence check with the usual error
+        Ok(ContentBody {
+            content: crate::subs::read(&id)?,
+        })
+    })
+    .await
+    .map(Json)
+}
+
+async fn profile_content_put(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(b): Json<ContentBody>,
+) -> Result<StatusCode, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || crate::subs::write_content(&m, &id, &b.content)).await?;
+    state.takeover.apply().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn extend_get() -> Result<Json<crate::enhance::Extension>, ApiError> {
+    blocking(crate::enhance::load_extension).await.map(Json)
+}
+
+/// Saves the global extension after a dry run on the active subscription.
+async fn extend_put(
+    State(state): State<Arc<AppState>>,
+    Json(ext): Json<crate::enhance::Extension>,
+) -> Result<StatusCode, ApiError> {
+    let m = state.adapters.clone();
+    blocking(move || {
+        let k = m.config().kernel;
+        let raw = crate::subs::active_text(k.active.as_deref())?;
+        let entry = k.profiles.iter().find(|p| k.active.as_ref() == Some(&p.id));
+        let edits = entry.map(|e| e.rules.clone()).unwrap_or_default();
+        let name = entry.map(|e| e.name.clone()).unwrap_or_default();
+        crate::enhance::enhance(&raw, &edits, &ext, &name)
+            .map_err(|e| Coded::new(errcode::A_EXTEND_INVALID, format!("{e:#}")))?;
+        crate::enhance::save_extension(&ext)
+    })
+    .await?;
+    state.takeover.apply().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The config mihomo runs (or would run), with the controller secret masked.
+async fn kernel_preview(State(state): State<Arc<AppState>>) -> Result<Json<ContentBody>, ApiError> {
+    let cfg = state.adapters.config();
+    let text = state
+        .takeover
+        .kernel_config(&cfg, !cfg.takeover)
+        .map_err(|p| ApiError::bad(p.code, p.message))?;
+    let secret = state.adapters.config().kernel.secret;
+    let content = if secret.is_empty() {
+        text
+    } else {
+        text.replace(&secret, "******")
+    };
+    Ok(Json(ContentBody { content }))
+}
+
 /// Graceful stop of a console-mode core (used by scripts/dev.ps1). The
 /// service is stopped through the SCM instead.
 async fn shutdown(State(state): State<Arc<AppState>>) -> Result<StatusCode, ApiError> {
@@ -699,6 +801,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/kernel", get(kernel_get))
         .route("/api/v1/kernel/settings", put(kernel_settings_put))
         .route("/api/v1/kernel/profiles", post(kernel_profile_add))
+        .route("/api/v1/kernel/profiles/{id}/outline", get(profile_outline))
+        .route("/api/v1/kernel/profiles/{id}/rules", put(profile_rules_put))
+        .route(
+            "/api/v1/kernel/profiles/{id}/content",
+            get(profile_content_get).put(profile_content_put),
+        )
+        .route("/api/v1/kernel/extend", get(extend_get).put(extend_put))
+        .route("/api/v1/kernel/preview", get(kernel_preview))
         .route(
             "/api/v1/kernel/profiles/{id}/{action}",
             post(kernel_profile_action),

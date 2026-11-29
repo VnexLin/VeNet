@@ -13,8 +13,11 @@ import type {
   TakeoverMode,
   TakeoverStatus,
   VnicStatus,
+  KernelExtension,
   KernelSettings,
   KernelView,
+  ProfileOutline,
+  RuleEdits,
   PanelConns,
   PanelRule,
   ProxiesView,
@@ -116,6 +119,38 @@ export class CoreClient {
 
   profileAction(id: string, action: "update" | "activate" | "delete"): Promise<KernelView> {
     return this.request("POST", `/api/v1/kernel/profiles/${encodeURIComponent(id)}/${action}`, {}, 45000);
+  }
+
+  profileOutline(id: string): Promise<ProfileOutline> {
+    return this.request("GET", `/api/v1/kernel/profiles/${encodeURIComponent(id)}/outline`, undefined, 8000);
+  }
+
+  /** Saving re-applies the config (may restart mihomo). */
+  setProfileRules(id: string, edits: RuleEdits): Promise<ProfileOutline> {
+    return this.request("PUT", `/api/v1/kernel/profiles/${encodeURIComponent(id)}/rules`, edits, 30000);
+  }
+
+  async profileContent(id: string): Promise<string> {
+    const r = await this.request<{ content: string }>("GET", `/api/v1/kernel/profiles/${encodeURIComponent(id)}/content`, undefined, 8000);
+    return r.content;
+  }
+
+  setProfileContent(id: string, content: string): Promise<void> {
+    return this.requestEmpty("PUT", `/api/v1/kernel/profiles/${encodeURIComponent(id)}/content`, { content }, 30000);
+  }
+
+  extension(): Promise<KernelExtension> {
+    return this.request("GET", "/api/v1/kernel/extend");
+  }
+
+  /** Dry-run on the active subscription first; saved only when it works. */
+  setExtension(ext: KernelExtension): Promise<void> {
+    return this.requestEmpty("PUT", "/api/v1/kernel/extend", ext, 30000);
+  }
+
+  async kernelPreview(): Promise<string> {
+    const r = await this.request<{ content: string }>("GET", "/api/v1/kernel/preview", undefined, 15000);
+    return r.content;
   }
 
   panelProxies(): Promise<ProxiesView> {

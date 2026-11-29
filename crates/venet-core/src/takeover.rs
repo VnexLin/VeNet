@@ -151,6 +151,9 @@ pub struct Takeover {
     rt: tokio::sync::Mutex<Runtime>,
     /// Serialises apply/release so two ticks never race on Clash, files or the registry.
     gate: tokio::sync::Mutex<()>,
+    /// Last enhancement result (rule edits + extension + script), keyed by a
+    /// hash of its inputs: the script is not re-run on every tick.
+    enhanced: std::sync::Mutex<Option<(u64, Result<String, String>)>>,
 }
 
 fn pipes_for(mode: TakeoverMode) -> &'static [&'static str] {
@@ -239,6 +242,7 @@ impl Takeover {
             kernel,
             rt: tokio::sync::Mutex::new(Runtime::default()),
             gate: tokio::sync::Mutex::new(()),
+            enhanced: std::sync::Mutex::new(None),
         }
     }
 
@@ -483,8 +487,11 @@ impl Takeover {
             k.secret = secret;
         }
         let pipe = crate::kernel::controller_pipe();
-        let profile = crate::subs::active_text(k.active.as_deref())
+        let raw = crate::subs::active_text(k.active.as_deref())
             .map_err(|e| Problem::new(errcode::T_KERNEL_CONFIG, format!("{e:#}")))?;
+        let profile = self
+            .enhanced_profile(&k, &raw)
+            .map_err(|m| Problem::new(errcode::T_KERNEL_CONFIG, m))?;
         crate::profile::build(
             &profile,
             &crate::profile::BuildOptions {
@@ -501,6 +508,40 @@ impl Takeover {
             },
         )
         .map_err(|e| Problem::new(errcode::T_KERNEL_CONFIG, format!("{e:#}")))
+    }
+
+    /// Subscription + rule edits + global extension + script (cached).
+    fn enhanced_profile(
+        &self,
+        k: &crate::config::KernelConfig,
+        raw: &str,
+    ) -> Result<String, String> {
+        use std::hash::{Hash, Hasher};
+        let entry = k.profiles.iter().find(|p| k.active.as_ref() == Some(&p.id));
+        let edits = entry.map(|e| e.rules.clone()).unwrap_or_default();
+        let name = entry.map(|e| e.name.clone()).unwrap_or_default();
+        let ext = crate::enhance::load_extension().map_err(|e| format!("{e:#}"))?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            raw,
+            &edits.prepend,
+            &edits.append,
+            &edits.delete,
+            &ext.merge,
+            &ext.script,
+            &name,
+        )
+            .hash(&mut h);
+        let key = h.finish();
+        let mut cache = self.enhanced.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k2, r)) = cache.as_ref()
+            && *k2 == key
+        {
+            return r.clone();
+        }
+        let r = crate::enhance::enhance(raw, &edits, &ext, &name).map_err(|e| format!("{e:#}"));
+        *cache = Some((key, r.clone()));
+        r
     }
 
     /// Takeover off in built-in mode: run mihomo in standby. Returns why it

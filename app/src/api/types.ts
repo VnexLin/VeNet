@@ -247,12 +247,53 @@ export interface AdaptersView {
 /** Bundled mihomo ("内置内核"), GET /api/v1/kernel. */
 export type ProxyMode = "rule" | "global" | "direct";
 
+/** Mirrors mihomo's dns options; `key=a;b` lines for nameserver_policy and hosts. */
 export interface DnsOverride {
   enabled: boolean;
+  listen: string;
   enhanced_mode: "fake-ip" | "redir-host";
-  nameservers: string[];
-  default_nameservers: string[];
+  fake_ip_range: string;
+  fake_ip_range6: string;
+  fake_ip_filter_mode: "blacklist" | "whitelist" | "rule";
   ipv6: boolean;
+  prefer_h3: boolean;
+  respect_rules: boolean;
+  use_hosts: boolean;
+  use_system_hosts: boolean;
+  direct_nameserver_follow_policy: boolean;
+  default_nameservers: string[];
+  nameservers: string[];
+  fallback: string[];
+  proxy_server_nameservers: string[];
+  direct_nameservers: string[];
+  fake_ip_filter: string[];
+  nameserver_policy: string[];
+  fallback_geoip: boolean;
+  fallback_geoip_code: string;
+  fallback_ipcidr: string[];
+  fallback_domain: string[];
+  hosts: string[];
+}
+
+export interface RuleEdits {
+  prepend: string[];
+  append: string[];
+  delete: string[];
+}
+
+/** GET /api/v1/kernel/profiles/{id}/outline */
+export interface ProfileOutline {
+  rules: string[];
+  groups: string[];
+  proxies: string[];
+  edits: RuleEdits;
+  is_remote: boolean;
+}
+
+/** Global extension: Merge YAML and JS script. */
+export interface KernelExtension {
+  merge: string;
+  script: string;
 }
 
 export interface SubscriptionUsage {
@@ -270,6 +311,8 @@ export interface ProfileEntry {
   updated_ms: number;
   usage: SubscriptionUsage | null;
   update_hours: number;
+  /** Omitted when there are no edits. */
+  rules?: RuleEdits;
 }
 
 export interface KernelStatus {

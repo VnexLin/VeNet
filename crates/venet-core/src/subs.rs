@@ -197,6 +197,7 @@ pub fn add(
         updated_ms: now_ms(),
         usage,
         update_hours: 24,
+        rules: Default::default(),
     };
     let e = entry.clone();
     m.update_config(|c| {
@@ -263,6 +264,114 @@ pub fn remove(m: &AdapterManager, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Raw text of a subscription.
+pub fn read(id: &str) -> anyhow::Result<String> {
+    std::fs::read_to_string(file_of(id))
+        .with_context(|| format!("读取订阅文件 {} 失败", file_of(id).display()))
+}
+
+/// Replaces a subscription's text after validating it. A URL subscription is
+/// overwritten again by its next update (the rule edits are kept).
+pub fn write_content(m: &AdapterManager, id: &str, text: &str) -> anyhow::Result<()> {
+    find(m, id)?;
+    validate(text)?;
+    write_profile(id, text)?;
+    m.update_config(|c| {
+        if let Some(p) = c.kernel.profiles.iter_mut().find(|p| p.id == id) {
+            p.updated_ms = now_ms();
+        }
+    })?;
+    Ok(())
+}
+
+/// A rule line looks like `TYPE,payload,POLICY[,option]` or `MATCH,POLICY`.
+pub fn check_rule(r: &str) -> anyhow::Result<()> {
+    let parts: Vec<&str> = r.split(',').map(str::trim).collect();
+    let ok = match parts.first().map(|t| t.to_ascii_uppercase()) {
+        Some(t) if t == "MATCH" => parts.len() == 2 && !parts[1].is_empty(),
+        Some(t) if !t.is_empty() => parts.len() >= 3 && parts.iter().all(|p| !p.is_empty()),
+        _ => false,
+    };
+    if !ok {
+        return Err(Coded::new(
+            errcode::A_RULE_FORMAT,
+            format!("规则格式应为 类型,内容,策略（或 MATCH,策略）：{r}"),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub fn set_rules(
+    m: &AdapterManager,
+    id: &str,
+    edits: crate::enhance::RuleEdits,
+) -> anyhow::Result<()> {
+    find(m, id)?;
+    let clean = |v: Vec<String>| -> Vec<String> {
+        v.into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let edits = crate::enhance::RuleEdits {
+        prepend: clean(edits.prepend),
+        append: clean(edits.append),
+        delete: clean(edits.delete),
+    };
+    for r in edits.prepend.iter().chain(&edits.append) {
+        check_rule(r)?;
+    }
+    m.update_config(|c| {
+        if let Some(p) = c.kernel.profiles.iter_mut().find(|p| p.id == id) {
+            p.rules = edits;
+        }
+    })?;
+    Ok(())
+}
+
+/// What the rule editor needs from a subscription.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Outline {
+    /// The subscription's own rules, before any edit.
+    pub rules: Vec<String>,
+    /// Policy names: groups, then nodes.
+    pub groups: Vec<String>,
+    pub proxies: Vec<String>,
+    pub edits: crate::enhance::RuleEdits,
+    pub is_remote: bool,
+}
+
+pub fn outline(m: &AdapterManager, id: &str) -> anyhow::Result<Outline> {
+    let entry = find(m, id)?;
+    let map = crate::profile::parse_profile(&read(id)?)?;
+    let names = |k: &str| -> Vec<String> {
+        map.get(k)
+            .and_then(|v| v.as_sequence())
+            .map(|s| {
+                s.iter()
+                    .filter_map(|x| x.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Ok(Outline {
+        rules: map
+            .get("rules")
+            .and_then(|v| v.as_sequence())
+            .map(|s| {
+                s.iter()
+                    .filter_map(|r| r.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        groups: names("proxy-groups"),
+        proxies: names("proxies"),
+        edits: entry.rules,
+        is_remote: entry.url.is_some(),
+    })
+}
+
 /// Subscriptions whose auto-update interval has passed.
 pub fn due(m: &AdapterManager) -> Vec<String> {
     let now = now_ms();
@@ -300,6 +409,16 @@ mod tests {
         assert!(validate("rules:\n  - MATCH,DIRECT\n").is_err());
         // base64 node list, as v2ray-style subscriptions return.
         assert!(validate("c3M6Ly9ZV1Z6TFRFeU9DMW5ZMjA2Y0VCd").is_err());
+    }
+
+    #[test]
+    fn rule_format() {
+        assert!(check_rule("DOMAIN-SUFFIX,cn,DIRECT").is_ok());
+        assert!(check_rule("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").is_ok());
+        assert!(check_rule("MATCH,Proxy").is_ok());
+        assert!(check_rule("DOMAIN,x.com").is_err());
+        assert!(check_rule("MATCH,").is_err());
+        assert!(check_rule(",x,y").is_err());
     }
 
     #[test]

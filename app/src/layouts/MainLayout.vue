@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
 import { RouterLink, RouterView } from "vue-router";
-import { ArrowLeftRight, Globe, LayoutDashboard, Network, ScrollText, Settings } from "@lucide/vue";
+import { ArrowLeftRight, FileStack, Globe, LayoutDashboard, Network, ScrollText, Settings } from "@lucide/vue";
 import StatusDot from "@/components/StatusDot.vue";
 import TakeoverSwitch from "@/components/TakeoverSwitch.vue";
 import { useServiceStore } from "@/stores/service";
@@ -17,6 +17,7 @@ onMounted(() => {
 const nav = [
   { to: "/overview", label: "概览", icon: LayoutDashboard },
   { to: "/proxies", label: "代理", icon: Globe },
+  { to: "/subscriptions", label: "订阅", icon: FileStack },
   { to: "/adapters", label: "网卡", icon: Network },
   { to: "/connections", label: "连接", icon: ArrowLeftRight },
   { to: "/logs", label: "日志", icon: ScrollText },

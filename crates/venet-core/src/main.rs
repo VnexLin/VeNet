@@ -15,6 +15,7 @@ mod config;
 mod conntrack;
 mod dialer;
 mod dns;
+mod enhance;
 mod install;
 mod kernel;
 mod logging;

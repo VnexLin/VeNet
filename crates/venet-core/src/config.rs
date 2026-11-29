@@ -283,6 +283,9 @@ pub struct ProfileEntry {
     /// Auto-update interval in hours (0 = manual only).
     #[serde(default = "default_update_hours")]
     pub update_hours: u32,
+    /// The user's rule edits for this subscription (kept across updates).
+    #[serde(default, skip_serializing_if = "crate::enhance::RuleEdits::is_empty")]
+    pub rules: crate::enhance::RuleEdits,
 }
 
 fn default_update_hours() -> u32 {

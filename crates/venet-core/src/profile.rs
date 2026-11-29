@@ -43,25 +43,84 @@ impl ProxyMode {
     }
 }
 
-/// DNS settings that replace the profile's `dns:` section when enabled.
+/// DNS settings that replace the profile's `dns:` (and `hosts:`) when enabled.
+/// Mirrors mihomo's options (all present in v1.19.34); list fields are kept
+/// as entered, `key=value1;value2` entries for the policy and hosts maps.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DnsOverride {
     #[serde(default)]
     pub enabled: bool,
+    /// `listen`, e.g. `:53` or `127.0.0.1:1053`; empty = not set.
+    #[serde(default)]
+    pub listen: String,
     /// `fake-ip` or `redir-host`.
     #[serde(default = "default_enhanced_mode")]
     pub enhanced_mode: String,
-    #[serde(default = "default_nameservers")]
-    pub nameservers: Vec<String>,
-    /// Plain DNS used to resolve the DoH/DoT hosts above.
-    #[serde(default = "default_bootstrap")]
-    pub default_nameservers: Vec<String>,
+    #[serde(default = "default_fake_range")]
+    pub fake_ip_range: String,
+    /// Empty = not set.
+    #[serde(default)]
+    pub fake_ip_range6: String,
+    /// `blacklist`, `whitelist` or `rule`.
+    #[serde(default = "default_filter_mode")]
+    pub fake_ip_filter_mode: String,
     #[serde(default)]
     pub ipv6: bool,
+    #[serde(default)]
+    pub prefer_h3: bool,
+    #[serde(default)]
+    pub respect_rules: bool,
+    #[serde(default = "default_true")]
+    pub use_hosts: bool,
+    #[serde(default = "default_true")]
+    pub use_system_hosts: bool,
+    #[serde(default)]
+    pub direct_nameserver_follow_policy: bool,
+    /// Plain DNS used to resolve the DoH/DoT hosts below.
+    #[serde(default = "default_bootstrap")]
+    pub default_nameservers: Vec<String>,
+    #[serde(default = "default_nameservers")]
+    pub nameservers: Vec<String>,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    /// Only for resolving proxy node domains.
+    #[serde(default)]
+    pub proxy_server_nameservers: Vec<String>,
+    /// For DIRECT connections (`system` allowed).
+    #[serde(default)]
+    pub direct_nameservers: Vec<String>,
+    #[serde(default = "default_fake_filter")]
+    pub fake_ip_filter: Vec<String>,
+    /// `domain=server1;server2`
+    #[serde(default)]
+    pub nameserver_policy: Vec<String>,
+    #[serde(default = "default_true")]
+    pub fallback_geoip: bool,
+    #[serde(default = "default_geoip_code")]
+    pub fallback_geoip_code: String,
+    #[serde(default)]
+    pub fallback_ipcidr: Vec<String>,
+    #[serde(default)]
+    pub fallback_domain: Vec<String>,
+    /// `domain=ip` or `domain=ip1;ip2` or `domain=other.domain`
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_enhanced_mode() -> String {
     "fake-ip".into()
+}
+fn default_fake_range() -> String {
+    "198.18.0.1/16".into()
+}
+fn default_filter_mode() -> String {
+    "blacklist".into()
+}
+fn default_geoip_code() -> String {
+    "CN".into()
 }
 fn default_nameservers() -> Vec<String> {
     vec![
@@ -72,16 +131,141 @@ fn default_nameservers() -> Vec<String> {
 fn default_bootstrap() -> Vec<String> {
     vec!["223.5.5.5".into(), "119.29.29.29".into()]
 }
+fn default_fake_filter() -> Vec<String> {
+    [
+        "*.lan",
+        "*.local",
+        "*.arpa",
+        "time.*.com",
+        "ntp.*.com",
+        "+.market.xiaomi.com",
+        "localhost.ptlogin2.qq.com",
+        "*.msftncsi.com",
+        "www.msftconnecttest.com",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
 
 impl Default for DnsOverride {
     fn default() -> Self {
         Self {
             enabled: false,
+            listen: String::new(),
             enhanced_mode: default_enhanced_mode(),
-            nameservers: default_nameservers(),
-            default_nameservers: default_bootstrap(),
+            fake_ip_range: default_fake_range(),
+            fake_ip_range6: String::new(),
+            fake_ip_filter_mode: default_filter_mode(),
             ipv6: false,
+            prefer_h3: false,
+            respect_rules: false,
+            use_hosts: true,
+            use_system_hosts: true,
+            direct_nameserver_follow_policy: false,
+            default_nameservers: default_bootstrap(),
+            nameservers: default_nameservers(),
+            fallback: Vec::new(),
+            proxy_server_nameservers: Vec::new(),
+            direct_nameservers: Vec::new(),
+            fake_ip_filter: default_fake_filter(),
+            nameserver_policy: Vec::new(),
+            fallback_geoip: true,
+            fallback_geoip_code: default_geoip_code(),
+            fallback_ipcidr: Vec::new(),
+            fallback_domain: Vec::new(),
+            hosts: Vec::new(),
         }
+    }
+}
+
+/// `key=a;b` lines → mapping; a single value stays a string. Errors name the line.
+fn kv_map(lines: &[String], what: &str) -> anyhow::Result<Mapping> {
+    let mut m = Mapping::new();
+    for l in lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let (k, v) = l
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("{what}格式应为 域名=值1;值2：{l}"))?;
+        let vals: Vec<String> = v
+            .split(';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if k.trim().is_empty() || vals.is_empty() {
+            anyhow::bail!("{what}格式应为 域名=值1;值2：{l}");
+        }
+        let v = if vals.len() == 1 {
+            key(&vals[0])
+        } else {
+            seq_of(&vals)
+        };
+        m.insert(key(k.trim()), v);
+    }
+    Ok(m)
+}
+
+impl DnsOverride {
+    /// The `dns:` section and, when hosts are given, the top-level `hosts:`.
+    pub fn to_yaml(&self) -> anyhow::Result<(Mapping, Option<Mapping>)> {
+        let d = self;
+        let mut dns = Mapping::new();
+        let b = |v: bool| Value::Bool(v);
+        dns.insert(key("enable"), b(true));
+        if !d.listen.trim().is_empty() {
+            dns.insert(key("listen"), key(d.listen.trim()));
+        }
+        dns.insert(key("ipv6"), b(d.ipv6));
+        dns.insert(key("prefer-h3"), b(d.prefer_h3));
+        dns.insert(key("respect-rules"), b(d.respect_rules));
+        dns.insert(key("use-hosts"), b(d.use_hosts));
+        dns.insert(key("use-system-hosts"), b(d.use_system_hosts));
+        dns.insert(
+            key("direct-nameserver-follow-policy"),
+            b(d.direct_nameserver_follow_policy),
+        );
+        dns.insert(key("enhanced-mode"), key(&d.enhanced_mode));
+        if d.enhanced_mode == "fake-ip" {
+            dns.insert(key("fake-ip-range"), key(d.fake_ip_range.trim()));
+            if !d.fake_ip_range6.trim().is_empty() {
+                dns.insert(key("fake-ip-range6"), key(d.fake_ip_range6.trim()));
+            }
+            dns.insert(key("fake-ip-filter-mode"), key(&d.fake_ip_filter_mode));
+            if !d.fake_ip_filter.is_empty() {
+                dns.insert(key("fake-ip-filter"), seq_of(&d.fake_ip_filter));
+            }
+        }
+        let list = |dns: &mut Mapping, k: &str, v: &[String]| {
+            if !v.is_empty() {
+                dns.insert(key(k), seq_of(v));
+            }
+        };
+        list(&mut dns, "default-nameserver", &d.default_nameservers);
+        list(&mut dns, "nameserver", &d.nameservers);
+        list(&mut dns, "fallback", &d.fallback);
+        list(
+            &mut dns,
+            "proxy-server-nameserver",
+            &d.proxy_server_nameservers,
+        );
+        list(&mut dns, "direct-nameserver", &d.direct_nameservers);
+        let policy = kv_map(&d.nameserver_policy, "域名服务器策略")?;
+        if !policy.is_empty() {
+            dns.insert(key("nameserver-policy"), Value::Mapping(policy));
+        }
+        if !d.fallback.is_empty() {
+            let mut ff = Mapping::new();
+            ff.insert(key("geoip"), b(d.fallback_geoip));
+            ff.insert(key("geoip-code"), key(d.fallback_geoip_code.trim()));
+            if !d.fallback_ipcidr.is_empty() {
+                ff.insert(key("ipcidr"), seq_of(&d.fallback_ipcidr));
+            }
+            if !d.fallback_domain.is_empty() {
+                ff.insert(key("domain"), seq_of(&d.fallback_domain));
+            }
+            dns.insert(key("fallback-filter"), Value::Mapping(ff));
+        }
+        let hosts = kv_map(&d.hosts, "Hosts ")?;
+        Ok((dns, (!hosts.is_empty()).then_some(hosts)))
     }
 }
 
@@ -226,17 +410,11 @@ pub fn build(profile: &str, o: &BuildOptions) -> anyhow::Result<String> {
     m.insert(key("tun"), Value::Mapping(tun));
 
     if o.dns.enabled {
-        let d = o.dns;
-        let mut dns = Mapping::new();
-        dns.insert(key("enable"), Value::Bool(true));
-        dns.insert(key("ipv6"), Value::Bool(d.ipv6));
-        dns.insert(key("enhanced-mode"), key(&d.enhanced_mode));
-        if d.enhanced_mode == "fake-ip" {
-            dns.insert(key("fake-ip-range"), key("198.18.0.1/16"));
-        }
-        dns.insert(key("default-nameserver"), seq_of(&d.default_nameservers));
-        dns.insert(key("nameserver"), seq_of(&d.nameservers));
+        let (dns, hosts) = o.dns.to_yaml()?;
         m.insert(key("dns"), Value::Mapping(dns));
+        if let Some(h) = hosts {
+            m.insert(key("hosts"), Value::Mapping(h));
+        }
     } else if o.tun && !m.contains_key("dns") {
         // TUN hijacks port 53, so mihomo must answer DNS itself.
         let mut dns = Mapping::new();
@@ -491,6 +669,89 @@ rules:
         let out = crate::kernel::test_config(&exe, &dir, &file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.is_ok(), "{out:?}");
+    }
+
+    /// Every DNS override field, after rule edits + merge + script, accepted
+    /// by the real mihomo.
+    #[test]
+    fn mihomo_accepts_full_dns_and_extension() {
+        let Some(exe) = crate::kernel::find_exe() else {
+            return;
+        };
+        let dns = DnsOverride {
+            enabled: true,
+            listen: "127.0.0.1:1053".into(),
+            fake_ip_range6: "fdfe:dcba:9876::1/64".into(),
+            fake_ip_filter_mode: "blacklist".into(),
+            ipv6: true,
+            prefer_h3: true,
+            respect_rules: true,
+            use_hosts: true,
+            use_system_hosts: false,
+            direct_nameserver_follow_policy: true,
+            fallback: vec!["https://dns.google/dns-query".into()],
+            proxy_server_nameservers: vec![
+                "https://doh.pub/dns-query".into(),
+                "tls://223.5.5.5".into(),
+            ],
+            direct_nameservers: vec!["system".into(), "223.6.6.6".into()],
+            nameserver_policy: vec![
+                "+.bing.com=223.5.5.5;223.6.6.6".into(),
+                "+.cau.edu.cn=202.205.80.132".into(),
+            ],
+            fallback_ipcidr: vec!["240.0.0.0/4".into()],
+            fallback_domain: vec!["+.google.com".into()],
+            hosts: vec![
+                "*.clash.dev=127.0.0.1".into(),
+                "test.com=1.1.1.1;2.2.2.2".into(),
+            ],
+            ..Default::default()
+        };
+        let edits = crate::enhance::RuleEdits {
+            prepend: vec!["DOMAIN-SUFFIX,edu.cn,DIRECT".into()],
+            ..Default::default()
+        };
+        let ext = crate::enhance::Extension {
+            merge: "append-rules: [\"DOMAIN,z.com,REJECT\"]\nunified-delay: true\n".into(),
+            script: "function main(c) { c['tcp-concurrent'] = true; return c; }".into(),
+        };
+        let text = crate::enhance::enhance(PROFILE, &edits, &ext, "p").unwrap();
+        let out = build(&text, &opts(&dns)).unwrap();
+        let m = parse_profile(&out).unwrap();
+        assert_eq!(
+            m["dns"]["nameserver-policy"]["+.bing.com"][1].as_str(),
+            Some("223.6.6.6")
+        );
+        assert_eq!(m["hosts"]["test.com"][0].as_str(), Some("1.1.1.1"));
+        assert_eq!(m["tcp-concurrent"].as_bool(), Some(true));
+        let rules: Vec<&str> = m["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.as_str())
+            .collect();
+        // Guard first, then the user's rule (its DIRECT is bonded too), MATCH last.
+        assert_eq!(rules[1], "DOMAIN-SUFFIX,edu.cn,VeNet-Auto");
+        assert_eq!(rules[rules.len() - 2], "DOMAIN,z.com,REJECT");
+        let dir = std::env::temp_dir().join(format!("venet-mihomo-dns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.yaml");
+        std::fs::write(&file, &out).unwrap();
+        let r = crate::kernel::test_config(&exe, &dir, &file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.is_ok(), "{r:?}");
+        // Bad policy lines are rejected with a clear message.
+        let bad = DnsOverride {
+            enabled: true,
+            nameserver_policy: vec!["no-equals-sign".into()],
+            ..Default::default()
+        };
+        assert!(
+            bad.to_yaml()
+                .unwrap_err()
+                .to_string()
+                .contains("域名服务器策略")
+        );
     }
 
     #[test]
