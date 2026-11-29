@@ -154,7 +154,7 @@ async function save() {
     <NAlert v-if="loadError" type="error" :bordered="false" class="block">{{ loadError }}</NAlert>
     <template v-else>
       <p class="muted hint">
-        添加的规则和停用的订阅规则会单独保存，更新订阅后依然有效。规则从上往下匹配；MATCH 始终在最后。DIRECT 的流量会经 VeNet 并线。
+        规则编辑独立保存，更新订阅后仍有效。规则自上而下匹配，MATCH 固定在最后；DIRECT 流量经 VeNet 并线。
       </p>
 
       <div class="add">
@@ -195,7 +195,7 @@ async function save() {
               <template #icon><component :is="removed.has(x.r) ? Undo2 : Trash2" :size="13" /></template>
             </NButton>
           </div>
-          <div v-if="filtered.length > LIMIT" class="muted pad">只显示前 {{ LIMIT }} 条（共 {{ filtered.length }} 条），用筛选查找其他规则。</div>
+          <div v-if="filtered.length > LIMIT" class="muted pad">只显示前 {{ LIMIT }} 条（共 {{ filtered.length }} 条），可用筛选查找。</div>
           <div v-for="(r, i) in append" v-show="matches(r)" :key="`a${i}`" class="rule added">
             <NTag size="tiny" type="info" :bordered="false">后置</NTag>
             <span class="text mono">{{ r }}</span>

@@ -55,7 +55,7 @@ onMounted(load);
         <div>
           <div>登录 Windows 后自动打开 VeNet</div>
           <div class="muted small">
-            只影响界面。接管网络由内核服务负责：安装服务时选择“开机自动启动”，接管会在开机后自动恢复。
+            仅控制界面程序。开机后的网络接管由内核服务负责。
           </div>
         </div>
       </label>
@@ -67,18 +67,18 @@ onMounted(load);
         />
         <div>
           <div>静默启动</div>
-          <div class="muted small">开机自启时不弹出窗口，只在任务栏托盘显示图标，点击图标打开。</div>
+          <div class="muted small">开机自启时只显示托盘图标，不打开窗口。</div>
         </div>
       </label>
       <label class="row">
         <NSwitch v-model:value="prefs.closeToTray" :disabled="!tauri.inTauri" />
         <div>
           <div>关闭窗口时最小化到托盘</div>
-          <div class="muted small">关闭后从托盘图标的菜单“退出 VeNet”。退出界面不会停止内核服务和接管。</div>
+          <div class="muted small">通过托盘菜单退出。退出界面不影响内核服务与接管。</div>
         </div>
       </label>
       <div v-if="state?.enabled && !state.matches_this_exe" class="muted small warn">
-        当前登记的启动项指向另一个 VeNet：{{ state.command }}。重新打开开关即可改为当前程序。
+        当前登记的启动项指向另一个 VeNet：{{ state.command }}。重新开启开关以更新。
       </div>
     </div>
   </section>

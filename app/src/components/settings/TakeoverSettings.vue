@@ -54,7 +54,7 @@ const effectiveTag = computed(() => {
       <div>
         <h2 class="card-title">接管网络</h2>
         <p class="hint">
-          打开后，内核按所选模式把网络流量接过来，再按连接分配到已注册的网卡；没有注册网卡时自动使用在线的无线/以太网卡。关闭后恢复原来的网络配置。
+          开启后按所选模式接管流量，并按连接分配到已注册的网卡（未注册时使用在线的 WLAN / 以太网卡）。关闭后恢复原网络配置。
         </p>
       </div>
       <div class="state">
@@ -79,9 +79,10 @@ const effectiveTag = computed(() => {
       </NRadioGroup>
     </div>
     <ul class="tips">
-      <li><b>系统模式</b>（默认）：VeNet 自己接管，把 Windows 系统代理指向 VeNet，关闭时精确恢复原设置。开启前请先关闭其他代理软件的系统代理和 TUN。之后会加入 VeNet 自己的 TUN。</li>
-      <li><b>Clash Verge</b>：Clash Verge 的 TUN 在上游，先按它的规则分流，原本直连的流量交给 VeNet。VeNet 自动把联动代码写入它的全局扩展脚本。</li>
-      <li><b>Clash Mi</b>：与 Clash Verge 相同的联动方式；需要把下方的联动脚本手动加到 Clash Mi 的覆写 / 扩展脚本中。</li>
+      <li><b>系统模式</b>（默认）：将 Windows 系统代理指向 VeNet，关闭时恢复原设置。开启前需关闭其他代理软件的系统代理和 TUN。</li>
+      <li><b>Clash Verge</b>：Clash Verge 在上游按规则分流，直连流量交给 VeNet。联动代码自动写入其全局扩展脚本。</li>
+      <li><b>Clash Mi</b>：联动方式同 Clash Verge，联动脚本需手动加入 Clash Mi 的覆写 / 扩展脚本。</li>
+      <li><b>内置内核</b>：由打包的 mihomo 按订阅规则分流，直连流量交给 VeNet 并线。</li>
     </ul>
 
     <div class="row">
@@ -89,7 +90,7 @@ const effectiveTag = computed(() => {
       <NInputNumber v-model:value="port" size="small" :min="1024" :max="65535" :show-button="false" class="port" :disabled="!service.connected" />
       <NButton size="small" secondary :disabled="!service.connected || port === s?.port" :loading="saving" @click="savePort">保存</NButton>
       <span class="muted small">
-        默认 {{ DEFAULT_PORT }}，只监听本机，同时支持 SOCKS5 和 HTTP 代理
+        默认 {{ DEFAULT_PORT }}，仅监听本机，支持 SOCKS5 与 HTTP
         <template v-if="s?.entry.running"> · 运行中</template>
         <template v-else-if="s?.entry.error"> · {{ s.entry.error }}</template>
       </span>

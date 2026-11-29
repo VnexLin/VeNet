@@ -98,8 +98,8 @@ async function copy() {
       <div>
         <h2 class="card-title">Clash 联动</h2>
         <p class="hint">
-          Clash Verge / Clash Mi 模式下使用：Clash 先按自己的规则分流，原本直连的流量交给 VeNet 并线。内核通过 Clash 的控制接口切换
-          {{ settings?.group ?? "VeNet" }} 策略组：打开接管时指向 VeNet，关闭或服务停止时切回 DIRECT。
+          用于 Clash Verge / Clash Mi 模式：Clash 按自身规则分流，直连流量交给 VeNet 并线。接管开启时
+          {{ settings?.group ?? "VeNet" }} 策略组指向 VeNet，关闭或服务停止时切回 DIRECT。
         </p>
       </div>
       <NButton size="small" secondary :disabled="!service.connected || !clashMode" :loading="testing" @click="test">
@@ -107,7 +107,7 @@ async function copy() {
       </NButton>
     </div>
 
-    <div v-if="!clashMode" class="muted small">当前为{{ MODE_TEXT[mode] }}，不使用外部 Clash 联动。可在上方切换到 Clash Verge 或 Clash Mi 模式。</div>
+    <div v-if="!clashMode" class="muted small">当前为{{ MODE_TEXT[mode] }}，未启用 Clash 联动。</div>
     <template v-else>
       <div class="status">
         <span class="muted">{{ MODE_TEXT[mode] }}：</span>
@@ -127,7 +127,7 @@ async function copy() {
       <template v-if="mode === 'clash_verge'">
         <NAlert v-if="st?.verge?.error" type="error" :bordered="false" class="alert">{{ st.verge.error }}</NAlert>
         <NAlert v-else-if="st?.verge?.injected && !clash?.group_exists" type="info" :bordered="false" class="alert">
-          联动代码已写入 {{ st.verge.script_path }}。请在 Clash Verge 中重新加载配置（或重启 Clash Verge）后点“测试连接”。
+          联动代码已写入 {{ st.verge.script_path }}。在 Clash Verge 中重新加载配置后，点击“测试连接”。
         </NAlert>
         <div v-else-if="st?.verge?.injected" class="muted small">联动代码已写入 {{ st.verge.script_path }}（原脚本已备份，关闭接管时自动还原）。</div>
         <div v-else-if="st?.verge?.installed" class="muted small">
@@ -137,7 +137,7 @@ async function copy() {
 
       <template v-if="mode === 'clash_mi'">
         <NAlert v-if="!clash?.group_exists" type="info" :bordered="false" class="alert">
-          复制下面的联动脚本，加到 Clash Mi 的覆写 / 扩展脚本中并重新加载；如果 VeNet 找不到 Clash Mi，请在“高级”中填写它的控制接口地址和密钥。
+          将以下联动脚本加入 Clash Mi 的覆写 / 扩展脚本并重新加载。无法自动发现 Clash Mi 时，在“高级”中填写控制接口地址和密钥。
         </NAlert>
         <div class="script-head">
           <span class="label">联动脚本</span>

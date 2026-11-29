@@ -1,7 +1,7 @@
 # VeNet 交接文档（给接手的 Worker）
 
 > 用途：让新的 Worker 不读历史对话也能接着开发。内容包括已确定的方案、运行结构、代码地图、当前进度、约定和下一步。
-> 原始需求见 [PROJECT_PLAN.md](../PROJECT_PLAN.md)，使用说明见 [README.md](../README.md)，报错码见 [ERRORS.md](ERRORS.md)。本文最初写于 2026-11-28，最近一次更新 2026-11-29（内置内核、订阅编辑、全局扩展、DNS 覆写、便携版打包）。
+> 原始需求见 [PROJECT_PLAN.md](../PROJECT_PLAN.md)，使用说明见 [USAGE.md](USAGE.md)，开发说明见 [README.md](../README.md)，报错码见 [ERRORS.md](ERRORS.md)。本文最初写于 2026-11-28，最近一次更新 2026-11-29（内置内核、订阅编辑、全局扩展、DNS 覆写、便携版打包）。
 
 ---
 

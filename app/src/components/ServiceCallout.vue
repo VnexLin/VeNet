@@ -14,12 +14,12 @@ const router = useRouter();
 const actions = useServiceActions();
 
 const view = computed(() => {
-  if (!inTauri) return { icon: ServerOff, title: "浏览器预览模式", desc: "界面在浏览器中运行，无法管理服务。请通过 VeNet 应用打开。", action: null };
+  if (!inTauri) return { icon: ServerOff, title: "浏览器预览模式", desc: "浏览器中无法管理服务，请使用 VeNet 应用。", action: null };
   switch (service.state) {
     case "not_installed":
-      return { icon: PlugZap, title: "内核服务尚未安装", desc: "VeNet 通过一个 Windows 服务管理网卡与流量。安装时会弹出一次管理员授权。", action: "install" as const };
+      return { icon: PlugZap, title: "内核服务尚未安装", desc: "VeNet 通过 Windows 服务管理网卡与流量，安装需要管理员授权。", action: "install" as const };
     case "stopped":
-      return { icon: Power, title: "内核服务已停止", desc: "启动服务后才能管理网卡和查看连接。", action: "start" as const };
+      return { icon: Power, title: "内核服务已停止", desc: "启动服务后可管理网卡和查看连接。", action: "start" as const };
     case "running":
       return { icon: ServerOff, title: "无法连接到内核", desc: service.connError ?? "正在重试…", action: "settings" as const };
     default:

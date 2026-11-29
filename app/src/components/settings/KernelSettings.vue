@@ -155,7 +155,7 @@ watch(
           <span v-if="view?.status.version" class="muted ver">mihomo {{ view.status.version }}</span>
         </h2>
         <p class="hint">
-          “内置内核”模式下，VeNet 运行 mihomo：按订阅的规则分流，走代理的流量发往节点，直连流量交给 VeNet 按连接并线到多张网卡。
+          内置内核模式下由 mihomo 按订阅规则分流：代理流量发往节点，直连流量由 VeNet 按连接并线。
         </p>
       </div>
       <NTag size="small" :type="statusTag.type" :bordered="false">{{ statusTag.text }}</NTag>
@@ -163,7 +163,7 @@ watch(
 
     <NAlert v-if="loadError && service.connected" type="error" :bordered="false" class="alert">{{ loadError }}</NAlert>
     <NAlert v-else-if="!isBuiltin" type="info" :bordered="false" class="alert">
-      当前不是内置内核模式。可以先在“订阅”页添加订阅、在这里调整设置，再在上方“接管网络”中切换到「内置内核」。
+      当前未使用内置内核模式。添加订阅并调整设置后，在“接管网络”中切换到「内置内核」。
     </NAlert>
     <div v-if="view?.status.running && view.status.uptime_secs != null" class="muted small line">
       已运行 {{ formatUptime(view.status.uptime_secs) }}
@@ -198,7 +198,7 @@ watch(
       <div class="field">
         <NSwitch v-model:value="form.allow_lan" size="small" />
         <span class="muted small">{{
-          form.allow_lan ? `允许局域网内其他设备通过本机 IP:${form.mixed_port} 使用代理（无密码，仅在可信网络开启；待机时不开放）` : "只允许本机使用"
+          form.allow_lan ? `局域网设备可通过本机 IP:${form.mixed_port} 使用代理（无认证，仅限可信网络；待机时关闭）` : "只允许本机使用"
         }}</span>
       </div>
 
@@ -207,7 +207,7 @@ watch(
         <label class="check"><NSwitch v-model:value="form.bond_direct" size="small" /> 直连流量经 VeNet 并线</label>
         <label class="check">
           <NSwitch v-model:value="form.bond_nodes" size="small" /> 连接代理节点也经 VeNet 并线
-          <span class="muted small">（每个节点连接仍只走一条线；UDP 类节点如 Hysteria2 / TUIC 需 VeNet 转发 UDP）</span>
+          <span class="muted small">（单个节点连接仍走一条线；Hysteria2 / TUIC 等 UDP 节点依赖 VeNet 的 UDP 转发）</span>
         </label>
       </div>
 

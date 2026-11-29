@@ -51,7 +51,7 @@ function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
 
 <template>
   <div>
-    <PageHeader title="网卡" description="选择参与并线的物理网卡。注册和取消注册都需要你手动确认；删除注册时会恢复原来的跃点数。">
+    <PageHeader title="网卡" description="选择参与并线的物理网卡。删除注册时恢复原跃点数。">
       <NButton size="small" quaternary :disabled="!service.connected" :loading="store.loading" @click="store.refresh()">
         <template #icon><RefreshCw :size="14" /></template>
         刷新
@@ -81,7 +81,7 @@ function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
         注册这张网卡并勾选“调高跃点数”，可让系统默认出口回到 WLAN。
       </NAlert>
       <NAlert v-if="!view.can_change_metric" type="info" :bordered="false" class="block">
-        内核以控制台模式运行且没有管理员权限：可以注册网卡，但不能调整跃点数。安装服务后即可使用全部功能。
+        内核以控制台模式运行且无管理员权限：可注册网卡，但无法调整跃点数。
       </NAlert>
       <NAlert v-if="view.pending_restores.length" type="warning" :bordered="false" class="block" title="有跃点数等待恢复">
         <div v-for="c in view.pending_restores" :key="c.guid + c.family">
@@ -142,7 +142,7 @@ function v4(a: { ipv4: { addr: string; prefix: number }[] }) {
         </div>
       </div>
       <div v-else class="card">
-        <EmptyState :icon="Network" title="还没有注册网卡" description="从下面的可用网卡中选择校园网 WLAN 和手机 USB 共享网卡进行注册。" />
+        <EmptyState :icon="Network" title="还没有注册网卡" description="从下方可用网卡中选择要参与并线的网卡。" />
       </div>
 
       <!-- Candidates -->

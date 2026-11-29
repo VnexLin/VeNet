@@ -315,7 +315,7 @@ onUnmounted(() => window.clearInterval(timer));
         v-if="idleReason === 'mode'"
         :icon="Globe"
         title="内置内核未启用"
-        :description="`当前接管模式是「${MODE_TEXT[takeover.status?.mode ?? 'system']}」。切换到「内置内核」后，即使不打开接管，这里也会显示订阅的节点，可以测速和选择。`"
+        :description="`当前接管模式是「${MODE_TEXT[takeover.status?.mode ?? 'system']}」。`"
       >
         <NButton size="small" type="primary" @click="useBuiltin">切换到内置内核</NButton>
       </EmptyState>
@@ -337,9 +337,6 @@ onUnmounted(() => window.clearInterval(timer));
     <NTabs v-if="service.connected && !notRunning" v-model:value="tab" type="line" animated>
       <!-- Proxies -->
       <NTabPane name="proxies" tab="代理">
-        <div v-if="takeover.status?.kernel_standby" class="muted note">
-          当前未接管：内置内核在待机，只为这里的节点选择和测速运行，系统设置没有改动。选择会被记住，打开接管后生效。
-        </div>
         <div v-if="view && kernel.mode === 'direct'" class="muted note">直连模式：所有流量直连（经 VeNet 并线），下面的选择暂不生效。</div>
         <div v-else-if="view && kernel.mode === 'global'" class="muted note">全局模式：所有流量走 GLOBAL 组当前选择的节点。</div>
         <div v-if="view && !view.groups.length" class="muted note">当前订阅没有策略组。</div>

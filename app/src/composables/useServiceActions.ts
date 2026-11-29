@@ -38,7 +38,7 @@ export function useServiceActions() {
             { style: "line-height:1.7" },
             reinstall
               ? "将使用当前目录下的 venet-core.exe 更新服务配置并重启服务。需要管理员授权。"
-              : "将注册 Windows 服务 VeNetCore（以 SYSTEM 身份运行），并只允许你和管理员读取它的访问令牌。接下来会弹出 UAC 授权窗口。",
+              : "将注册 Windows 服务 VeNetCore（以 SYSTEM 身份运行），访问令牌仅当前用户与管理员可读。需要管理员授权。",
           ),
           service.health?.mode === "console"
             ? h(

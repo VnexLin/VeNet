@@ -58,7 +58,7 @@ const debugCore = computed(() => service.connected && service.health?.mode === "
       <div class="section-head">
         <div>
           <h2 class="card-title">内核服务</h2>
-          <p class="hint">VeNetCore 以 SYSTEM 身份运行，负责所有需要管理员权限的操作。安装和卸载各需要一次 UAC 授权。</p>
+          <p class="hint">VeNetCore 以 SYSTEM 身份运行，执行需要管理员权限的操作。安装与卸载需要 UAC 授权。</p>
         </div>
         <div class="state">
           <StatusDot :tone="tone" :pulse="tone === 'ok'" />

@@ -43,9 +43,9 @@ function install() {
     style: "width: 480px",
     content: () =>
       h("div", { class: "dlg-note" }, [
-        h("p", { style: "margin:0 0 8px" }, "将用 Wintun（WireGuard LLC）创建一张名为 VeNet 的虚拟网卡，供之后的 TUN 接管使用。"),
+        h("p", { style: "margin:0 0 8px" }, "将用 Wintun（WireGuard LLC）创建一张名为 VeNet 的虚拟网卡。"),
         h("ul", { class: "dlg-list" }, [
-          h("li", "第一次创建时会安装 Wintun 驱动；如果 Clash 等软件已经装过，会直接复用；"),
+          h("li", "首次创建时安装 Wintun 驱动，已安装时直接复用；"),
           h("li", "目前只创建网卡，不设置地址和路由，不改变现有的网络流量；"),
           h("li", "网卡随内核服务一起出现和消失，服务每次启动时会自动重新创建；"),
           h("li", "可以随时在这里删除；删除内核服务时也会一并删除。"),
@@ -112,7 +112,7 @@ function uninstall() {
       找不到 wintun.dll，请把它放到 venet-core.exe 所在目录（VN-A401）。
     </NAlert>
     <NAlert v-else-if="v && !v.can_manage" type="info" :bordered="false" class="alert">
-      内核以控制台模式运行且没有管理员权限，不能安装或删除虚拟网卡。安装并使用内核服务后即可操作。
+      内核以控制台模式运行且无管理员权限，无法安装或删除虚拟网卡。请使用内核服务。
     </NAlert>
   </section>
 </template>

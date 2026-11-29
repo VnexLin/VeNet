@@ -2,6 +2,8 @@
 
 网络并线工具：把不同连接分配到多张网卡（如校园网 WLAN + 手机 USB 共享），叠加带宽。完整方案见 [PROJECT_PLAN.md](PROJECT_PLAN.md)。
 
+**使用说明见 [docs/USAGE.md](docs/USAGE.md)。**
+
 ## 结构
 
 ```
